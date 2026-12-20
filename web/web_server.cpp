@@ -231,7 +231,14 @@ function drawTelem(d) {
 
 // ── Servo mode / manual control ───────────────────────────────────────────
 function setMode(m) { fetch('/servo?mode='+m); }
-function setCtl(m)  { fetch('/servo/control?mode='+m); }
+function setCtl(m)  {
+  _manual = (m === 1);                                    // react immediately, the next frame confirms
+  setCls('btnAuto',   _manual ? '' : 'active');
+  setCls('btnManual', _manual ? 'active' : '');
+  setCls('pad',       _manual ? 'pad' : 'pad off');
+  setCls('servoModes', _manual ? 'ctl dim' : 'ctl');
+  fetch('/servo/control?mode=' + m, {cache: 'no-store'});
+}
 
 // Manual: each tap asks for one small step (a few degrees); the firmware stops by itself.
 function step(dir) { if (_manual) fetch('/servo/step?dir=' + dir, {cache: 'no-store'}); }
@@ -280,18 +287,8 @@ void WebApp::begin() {
         AsyncWebServerResponse* r = req->beginResponse(
             200, "text/html; charset=utf-8",
             reinterpret_cast<const uint8_t*>(INDEX_HTML), sizeof(INDEX_HTML) - 1);
-        r->addHeader("Cache-Control", "max-age=3600");
+        r->addHeader("Cache-Control", "no-cache");
         req->send(r);
-    });
-
-    // /servo?mode=0|1|2  — change servo tracking mode
-    _server.on("/servo", HTTP_GET, [this](AsyncWebServerRequest* req) {
-        if (_servo && req->hasParam("mode")) {
-            int m = req->getParam("mode")->value().toInt();
-            if (m >= 0 && m <= 2)
-                _servo->setMode(static_cast<ServoTrackMode>(m));
-        }
-        req->send(200, "text/plain", "ok");
     });
 
     // /servo/control?mode=0|1  — 0 = automatic (radar tracking, default), 1 = manual (arrows)
@@ -338,6 +335,18 @@ void WebApp::begin() {
         } else {
             req->send(409, "text/plain", "sweep already running");
         }
+    });
+
+    // /servo?mode=0|1|2  — change servo tracking mode.
+    // MUST stay registered AFTER every /servo/... route: the library matches "/servo" against
+    // "/servo/anything" too, so registered first it would swallow /servo/control, /servo/step, ...
+    _server.on("/servo", HTTP_GET, [this](AsyncWebServerRequest* req) {
+        if (_servo && req->hasParam("mode")) {
+            int m = req->getParam("mode")->value().toInt();
+            if (m >= 0 && m <= 2)
+                _servo->setMode(static_cast<ServoTrackMode>(m));
+        }
+        req->send(200, "text/plain", "ok");
     });
 
     _server.begin();
