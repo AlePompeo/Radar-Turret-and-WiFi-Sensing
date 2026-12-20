@@ -93,26 +93,35 @@ bool LD2450::configure() {
 bool LD2450::update() {
     bool changed = false;
 
-    while (_serial->available()) {
-        uint8_t b = _serial->read();
-        _rxBytes++;
+    // Bulk reads: HardwareSerial::read() per byte takes the IDF UART mutex each time
+    // (~30 µs/byte measured on the ESP32); read(buf, n) takes it once per chunk.
+    uint8_t chunk[64];
+    int avail;
+    while ((avail = _serial->available()) > 0) {
+        size_t got = _serial->read(chunk, avail < (int)sizeof(chunk) ? (size_t)avail : sizeof(chunk));
+        if (got == 0) break;
+        _rxBytes += got;
 
-        if (_bufIdx < 4) {                   // header hunt: O(1) per byte, no memmove
-            if (b == HDR[_bufIdx]) _buf[_bufIdx++] = b;
-            else if (b == HDR[0])  { _buf[0] = b; _bufIdx = 1; }
-            else                   _bufIdx = 0;
-            continue;
-        }
+        for (size_t k = 0; k < got; k++) {
+            uint8_t b = chunk[k];
 
-        _buf[_bufIdx++] = b;
-        if (_bufIdx == FRAME_LEN) {
-            _bufIdx = 0;
-            if (_buf[28] == TAL0 && _buf[29] == TAL1) {
-                parseFrame();
-                _lastFrameMs = millis();
-                _hasFrame    = true;
-                _frameSeq++;
-                changed      = true;
+            if (_bufIdx < 4) {               // header hunt: O(1) per byte, no memmove
+                if (b == HDR[_bufIdx]) _buf[_bufIdx++] = b;
+                else if (b == HDR[0])  { _buf[0] = b; _bufIdx = 1; }
+                else                   _bufIdx = 0;
+                continue;
+            }
+
+            _buf[_bufIdx++] = b;
+            if (_bufIdx == FRAME_LEN) {
+                _bufIdx = 0;
+                if (_buf[28] == TAL0 && _buf[29] == TAL1) {
+                    parseFrame();
+                    _lastFrameMs = millis();
+                    _hasFrame    = true;
+                    _frameSeq++;
+                    changed      = true;
+                }
             }
         }
     }

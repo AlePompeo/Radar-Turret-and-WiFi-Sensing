@@ -13,6 +13,9 @@ public:
 private:
     CRGB _left[8];
     CRGB _right[8];
+    CRGB _shownL[8];   // what the strips currently display (to skip redundant show())
+    CRGB _shownR[8];
+    bool _dirty = true;
 
     void    showTarget(const RadarTarget& t, float headYaw);
     CRGB    distColor(float dist_mm) const;

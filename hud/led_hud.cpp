@@ -16,13 +16,22 @@ void LedHud::update(const LD2450& radar, const HeadOrientation& head) {
         if (radar.target(i).valid)
             showTarget(radar.target(i), head.yaw);
     }
-    FastLED.show();
+    // FastLED.show() blocks ~300 µs for 2×8 LEDs; most frames leave the LEDs unchanged.
+    if (_dirty || memcmp(_left, _shownL, sizeof(_left)) || memcmp(_right, _shownR, sizeof(_right))) {
+        FastLED.show();
+        memcpy(_shownL, _left,  sizeof(_left));
+        memcpy(_shownR, _right, sizeof(_right));
+        _dirty = false;
+    }
 }
 
 void LedHud::clear() {
     fill_solid(_left,  LED_COUNT, CRGB::Black);
     fill_solid(_right, LED_COUNT, CRGB::Black);
     FastLED.show();
+    memcpy(_shownL, _left,  sizeof(_left));
+    memcpy(_shownR, _right, sizeof(_right));
+    _dirty = false;
 }
 
 void LedHud::showTarget(const RadarTarget& t, float headYaw) {
