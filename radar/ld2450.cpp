@@ -95,6 +95,7 @@ bool LD2450::update() {
 
     while (_serial->available()) {
         uint8_t b = _serial->read();
+        _rxBytes++;
 
         if (_bufIdx < 4) {                   // header hunt: O(1) per byte, no memmove
             if (b == HDR[_bufIdx]) _buf[_bufIdx++] = b;

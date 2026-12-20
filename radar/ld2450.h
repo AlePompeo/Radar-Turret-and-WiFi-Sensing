@@ -31,6 +31,7 @@ public:
     float    nearestDistance() const;          // 0 if no valid targets
     uint32_t frameSeq() const { return _frameSeq; }  // increments per parsed frame
     bool     online() const   { return _hasFrame; }  // frames arriving within timeout
+    uint32_t rxBytes() const  { return _rxBytes; }   // raw bytes seen (diagnostics)
 
 private:
     HardwareSerial* _serial = nullptr;
@@ -39,6 +40,7 @@ private:
     uint8_t         _bufIdx      = 0;
     uint32_t        _lastFrameMs = 0;
     uint32_t        _frameSeq    = 0;
+    uint32_t        _rxBytes     = 0;
     bool            _hasFrame    = false;
 
     void parseFrame();
