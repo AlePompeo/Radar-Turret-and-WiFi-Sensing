@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
 
 #include "config.h"
 #include "sensor_snapshot.h"
@@ -30,49 +31,79 @@ static AlertLevel computeAlert(float nearestMm, bool wifiPresent) {
     return AlertLevel::NONE;
 }
 
-// Core 1, priority 8 — radar + IMU + HUD + buzzer
+static TaskHandle_t hIO = nullptr, hWeb = nullptr;
+
+#if DEBUG_PERF_LOG
+static volatile uint32_t gMaxLoopUs = 0, gMaxGapUs = 0;
+#endif
+
+// Core 1, priority 8 — radar poll + servo + HUD + buzzer. Nothing here may block:
+// all slow I/O (I2C IMU, WiFi, Serial logging) lives in other tasks.
 static void taskIO(void*) {
     TickType_t      lastWake    = xTaskGetTickCount();
-    uint32_t        lastImuMs   = 0;
     HeadOrientation head{};
-    bool            wifiPresent = false; // read at end of each loop, 10ms stale is fine
+    float           lastHudYaw  = 1e9f;
+    bool            wifiPresent = false; // refreshed once per loop, a few ms stale is fine
+#if DEBUG_PERF_LOG
+    uint32_t        prevStart   = micros();
+#endif
 
     for (;;) {
+#if DEBUG_PERF_LOG
+        uint32_t t0 = micros();
+        if (t0 - prevStart > gMaxGapUs) gMaxGapUs = t0 - prevStart;
+        prevStart = t0;
+#endif
         // Radar read + servo update first — no blocking code in between
         bool radarChanged = radar.update();   // new frame, or watchdog cleared stale targets
         servoTracker.update(radar);
-
-        // IMU changes slowly: 50ms cadence is plenty, saves I2C time every loop
-        uint32_t now = millis();
-        bool imuRead = false;
-        if (imuSensor.ready() && (now - lastImuMs) >= 50) {
-            head = imuSensor.read();
-            lastImuMs = now;
-            imuRead = true;
-        }
 
         float      nearest = radar.nearestDistance();
         AlertLevel alert   = computeAlert(nearest, wifiPresent);
         buzzer.setLevel(alert);
         buzzer.update();
-        // Radar emits ~10 frames/s: redrawing the LEDs at 100 Hz was wasted work.
-        if (radarChanged || imuRead) hud.update(radar, head);
 
-        // Single mutex take per loop: write snapshot + read wifiPresent for next iteration
+        // Single mutex take per loop: publish radar/servo state, fetch IMU + WiFi state
         xSemaphoreTake(gMutex, portMAX_DELAY);
         for (uint8_t i = 0; i < LD2450::MAX_TARGETS; i++)
             gSnap.targets[i] = radar.target(i);
         gSnap.activeTargets  = radar.activeTargets();
         gSnap.nearestMm      = nearest;
-        gSnap.head           = head;
         gSnap.alert          = alert;
         gSnap.servoAngleDeg  = servoTracker.displayAngleDeg();
         gSnap.servoMode      = servoTracker.mode();
         gSnap.servoState     = servoTracker.state();
-        wifiPresent          = gSnap.humanPresent;
+        head                 = gSnap.head;          // written by taskImu
+        wifiPresent          = gSnap.humanPresent;  // written by taskSense
         xSemaphoreGive(gMutex);
 
-        vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(10));
+        // Wake the web task right away instead of waiting for its timer.
+        if (radarChanged && hWeb) xTaskNotifyGive(hWeb);
+
+        // LEDs: redraw only on new radar data or a >1° head turn (FastLED.show blocks ~1 ms).
+        if (radarChanged || fabsf(head.yaw - lastHudYaw) > 1.0f) {
+            hud.update(radar, head);
+            lastHudYaw = head.yaw;
+        }
+
+#if DEBUG_PERF_LOG
+        uint32_t dt = micros() - t0;
+        if (dt > gMaxLoopUs) gMaxLoopUs = dt;
+#endif
+        vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(IO_LOOP_MS));
+    }
+}
+
+// Core 1, priority 4 — BNO055 over I2C. Isolated because the chip stretches the
+// I2C clock; a slow read here must never delay the radar/servo loop.
+static void taskImu(void*) {
+    TickType_t lastWake = xTaskGetTickCount();
+    for (;;) {
+        HeadOrientation h = imuSensor.read();
+        xSemaphoreTake(gMutex, portMAX_DELAY);
+        gSnap.head = h;
+        xSemaphoreGive(gMutex);
+        vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(IMU_PERIOD_MS));
     }
 }
 
@@ -97,14 +128,19 @@ static void taskSense(void*) {
     }
 }
 
-// Core 0, priority 2 — WebSocket push
+// Core 0, priority 2 — WebSocket push. Event-driven: woken by taskIO on every new
+// radar frame (latency ≈ 0), rate-limited, with a WEB_PUSH_MS heartbeat.
 static void taskWeb(void*) {
-    TickType_t lastWake = xTaskGetTickCount();
-#if DEBUG_STACK_LOG
+    uint32_t lastPush = 0;
+#if DEBUG_PERF_LOG
     uint32_t lastLog = 0;
 #endif
     for (;;) {
-        vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(WEB_PUSH_MS));
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WEB_PUSH_MS));
+
+        uint32_t since = millis() - lastPush;
+        if (since < WEB_MIN_PUSH_MS) vTaskDelay(pdMS_TO_TICKS(WEB_MIN_PUSH_MS - since));
+        lastPush = millis();
 
         SensorSnapshot snap;
         xSemaphoreTake(gMutex, portMAX_DELAY);
@@ -113,11 +149,15 @@ static void taskWeb(void*) {
 
         webApp.pushUpdate(snap);
 
-#if DEBUG_STACK_LOG
-        if (millis() - lastLog > 30000) {
+#if DEBUG_PERF_LOG
+        if (millis() - lastLog > 5000) {
             lastLog = millis();
-            Serial.printf("[STACK] web free=%u  heap=%u\n",
-                          (unsigned)uxTaskGetStackHighWaterMark(nullptr) * 4, ESP.getFreeHeap());
+            Serial.printf("[PERF] IO loop max=%uus  gap max=%uus (target %uus)  stack free IO=%uB web=%uB  heap=%u min=%u\n",
+                          (unsigned)gMaxLoopUs, (unsigned)gMaxGapUs, IO_LOOP_MS * 1000u,
+                          (unsigned)uxTaskGetStackHighWaterMark(hIO),
+                          (unsigned)uxTaskGetStackHighWaterMark(nullptr),
+                          ESP.getFreeHeap(), ESP.getMinFreeHeap());
+            gMaxLoopUs = 0; gMaxGapUs = 0;
         }
 #endif
     }
@@ -133,14 +173,16 @@ void setup() {
     radar.begin(Serial2);
 
     Wire.begin(IMU_SDA_PIN, IMU_SCL_PIN);
+    Wire.setClock(400000);   // BNO055 supports fast mode: shorter bus occupancy per read
     if (!imuSensor.begin()) Serial.println("[WARN] BNO055 not found");
 
     hud.begin();
     buzzer.begin();
 
-    WiFi.setSleep(false);
     WiFi.mode(WIFI_RADIO_MODE);
     WiFi.softAP(WIFI_SSID, WIFI_PASS);
+    WiFi.setSleep(false);                // after mode(): make sure power-save is really off
+    esp_wifi_set_ps(WIFI_PS_NONE);
     Serial.print("[INFO] AP IP: ");
     Serial.println(WiFi.softAPIP());
 
@@ -149,9 +191,12 @@ void setup() {
     webApp.setServoTracker(&servoTracker);
     webApp.begin();
 
-    xTaskCreatePinnedToCore(taskIO,    "taskIO",    8192, nullptr, 8, nullptr, 1);
+    // Web first: taskIO notifies it by handle.
+    xTaskCreatePinnedToCore(taskWeb,   "taskWeb",   8192, nullptr, 2, &hWeb, 0);
     xTaskCreatePinnedToCore(taskSense, "taskSense", 4096, nullptr, 3, nullptr, 1);
-    xTaskCreatePinnedToCore(taskWeb,   "taskWeb",   8192, nullptr, 2, nullptr, 0);
+    if (imuSensor.ready())
+        xTaskCreatePinnedToCore(taskImu, "taskImu", 3072, nullptr, 4, nullptr, 1);
+    xTaskCreatePinnedToCore(taskIO,    "taskIO",    8192, nullptr, 8, &hIO, 1);
 
     vTaskDelete(nullptr);   // free the Arduino loop task's 8 KB stack; loop() is never used
 }

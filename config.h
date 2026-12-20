@@ -27,8 +27,9 @@
 // try it and confirm CSI scores still move before keeping it.
 #define WIFI_RADIO_MODE  WIFI_AP_STA
 
-// Log FreeRTOS stack high-water marks every 30 s (set 1 to size task stacks)
-#define DEBUG_STACK_LOG  0
+// 1 = every 5 s print worst-case loop time / loop gap, stack headroom and heap.
+// Use it to measure on the real board before and after tuning.
+#define DEBUG_PERF_LOG   0
 
 // WiFi soft-AP
 #define WIFI_SSID        "Sensing"
@@ -51,8 +52,16 @@
 #define BUZZ_FREQ_MED    1500
 #define BUZZ_FREQ_FAR    1000
 
-// Web update interval (ms)
+// Web push: sent as soon as a new radar frame arrives (event-driven), never
+// faster than WEB_MIN_PUSH_MS, and at least every WEB_PUSH_MS (heartbeat for IMU/WiFi data).
 #define WEB_PUSH_MS      150
+#define WEB_MIN_PUSH_MS  40
+
+// Main I/O loop period (radar poll + servo). The LD2450 frame is fully received
+// ~1 ms after it starts, so the poll period is added latency: keep it small.
+#define IO_LOOP_MS       5
+// BNO055 runs in its own task so I2C clock-stretching can never stall the servo.
+#define IMU_PERIOD_MS    20
 
 // SM-S430R continuous rotation servo tracker
 #define SERVO_PIN          33      // GPIO for servo signal
@@ -70,13 +79,16 @@
 // long before decelerating. The LD2450 often drops single frames (~100 ms each);
 // without this the turret stutters on every missed frame.
 #define SERVO_HOLD_MS          250
-// Azimuth low-pass applied once per radar frame (1.0 = no filtering).
-#define SERVO_AZ_ALPHA         0.6f
+// Azimuth low-pass applied once per radar frame (1.0 = off). Radar jitter is ~1-2°,
+// well inside the deadband, so filtering mostly adds lag (~67 ms at 0.6, 10 frames/s).
+#define SERVO_AZ_ALPHA         1.0f
 // Set to true if rotation direction is inverted on your mount
 #define SERVO_INVERT         true
-// Slew rate on servo OUTPUT command (µs per ~10ms call).
-// Limits how fast the pulse width can change → smooth acceleration, no sudden direction flip.
-#define SERVO_SLEW_US_PER_CALL 5
+// Slew limits on the servo OUTPUT, in µs/s (time-based, independent of loop rate).
+// ACCEL limits how fast speed builds up; BRAKE is faster so the turret stops promptly
+// when centred (less overshoot → ACCEL can stay gentle). Reversing goes through neutral.
+#define SERVO_ACCEL_US_PER_S   500
+#define SERVO_BRAKE_US_PER_S   1500
 // Asymmetric speed caps to compensate physical CW/CCW speed difference of the servo.
 // With SERVO_INVERT=true: NEG = left-to-right (physically faster), POS = right-to-left (slower).
 // Reduce SERVO_MAX_DEV_NEG until both directions feel equally fast.
