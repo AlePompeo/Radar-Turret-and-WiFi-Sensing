@@ -23,7 +23,7 @@ enum class ServoControl : uint8_t {
 class ServoTracker {
 public:
     void begin();
-    void update(const LD2450& radar);
+    void update(LD2450& radar);
     void sweep();  // diagnostic: full-speed A → stop → B → stop. Blocks; run from its own task.
 
     // Tracked azimuth mapped to 0-180° (90 = straight ahead) for the web UI.
@@ -35,7 +35,9 @@ public:
     // True while the output is far enough from neutral that the turret actually rotates.
     bool            turning()         const { return fabsf(_currentDeviation) > 15.0f; }
     bool            inCooldown()      const { return _faultUntilMs && (int32_t)(millis() - _faultUntilMs) < 0; }
-    void            setMode(ServoTrackMode m) { _mode = m; }
+    void            setMode(ServoTrackMode m) { _mode = m; _hasLock = false; }
+    // Estimated net rotation since boot, degrees, + = turned right (open loop, from the output).
+    float           rotationEstimateDeg() const { return _rotEstDeg; }
     ServoControl    control()         const { return _control; }
     void            setControl(ServoControl c);        // AUTO or MANUAL
     // One tap: turn SERVO_MANUAL_STEP_DEG to the left (-1) or right (+1), then stop.
@@ -60,6 +62,12 @@ private:
     volatile bool  _resetPending      = false;  // set by setControl(), applied inside update()
     volatile int   _stepDir           = 0;
     volatile uint32_t _stepUntilMs    = 0;      // step pulse ends at this time
+    // multi-target lock (keep following the same person)
+    bool           _hasLock           = false;
+    float          _lockAz            = 0.0f;
+    float          _lockDist          = 0.0f;
+    uint32_t       _lockSeenMs        = 0;
+    float          _rotEstDeg         = 0.0f;
     // ghost / runaway protection
     uint8_t        _confirm           = 0;      // consecutive frames with a target (acquisition)
     uint32_t       _confirmSeq        = 0;
@@ -73,6 +81,9 @@ private:
     int  manualDeviation(uint32_t now) const;
 
     // Returns the radar azimuth to track, or NaN if no valid target.
-    float selectAzimuth(const LD2450& radar) const;
+    float selectAzimuth(const LD2450& radar);
+    float          _selX = 0, _selY = 0;     // radar-frame position of the target last selected
+    float          _refX = 0, _refY = 0;     // where it was when the turret started chasing it
+    bool           _refSet = false;
     float threatScore(const RadarTarget& t) const;
 };

@@ -403,8 +403,12 @@ All parameters are in `config.h`. No recompilation required for trim and mode �
 | `RADAR_CLUTTER_LEARN` | 1 | Learn echoes that stay at the same radar-frame spot while the turret rotates (chassis/cable ghosts) and mask them |
 | `RADAR_CLUTTER_LEARN_MS` / `_MATCH_MM` / `_MASK_MM` | 3000 / 200 / 400 | Learning time, position tolerance, mask radius |
 | `SERVO_MIN_TRACK_DIST_MM` | 1200 | The servo ignores targets closer than this (near-field echoes of a body behind/beside the radar). Buzzer, LEDs and dashboard still show them |
+| `SERVO_LOCK_AZ_DEG` / `_DIST_MM` / `_BONUS` | 15 / 600 / 1.7 | Multi-target: keep following the same person; another target must score `BONUS`× higher to take over (stops flip-flopping between similar people) |
+| `RADAR_CLUTTER_MIN_ROT_DEG` | 150 | Estimated net turret rotation required before an echo is learned automatically (a followed walker also looks "fixed" in the radar frame) |
+| `RADAR_CLUTTER_RELEASE_SPEED` | 40 | A masked spot is released when a target there moves faster than this (cm/s) |
+| `SERVO_GHOST_STAY_MM` | 150 | Runaway guard learns the unsettled target as a ghost only if it stayed within this of where the chase began |
 | `SERVO_MANUAL_STEP_DEG` | 5 | Size of one manual step (◄ / ► on the Radar page, Manual mode) |
-| `SERVO_MANUAL_DEG_PER_S_RIGHT` / `_LEFT` | 21 / 21 | Measured turret speed per direction; a step is a timed pulse (no position sensor) |
+| `SERVO_DEG_PER_S_RIGHT` / `_LEFT` | 21 / 21 | Measured turret speed per direction; a step is a timed pulse (no position sensor) |
 | `SERVO_MANUAL_MAX_STEPS` | 5 | Taps made while a step is running accumulate up to this many steps |
 | `SERVO_MANUAL_RAMP_US_PER_S` | 3000 | Fast ramp used for manual steps (the tracking ramp would distort short pulses) |
 | `DEBUG_RADAR_TRACE` | 0 | 1 = print every radar frame with targets plus servo state (for catching ghosts) |
@@ -437,6 +441,15 @@ On the **Radar** page choose **Auto** (default) or **Manual**. In Manual mode th
 the tracking-mode buttons are greyed out. Switching back to Auto cancels any step in progress.
 
 The turret is a continuous-rotation servo **without a position sensor**, so a step is a timed pulse
-(`time = angle / angular speed`) and the angle is only as accurate as `SERVO_MANUAL_DEG_PER_S_*`.
+(`time = angle / angular speed`) and the angle is only as accurate as `SERVO_DEG_PER_S_*`.
 To calibrate: switch to Manual, tap ► ten times in a row (or until the cap), measure the real rotation
-(e.g. against a protractor), and set `DEG_PER_S_RIGHT = 21 × (expected angle / measured angle)`; repeat for ◄.
+(e.g. against a protractor), and set `SERVO_DEG_PER_S_RIGHT = 21 × (expected angle / measured angle)`; repeat for ◄.
+
+## Several targets
+
+The LD2450 reports **at most 3 targets**; with more people it decides which 3 it shows. In `Threat`/`Nearest`
+mode the turret locks on one target and only changes if that target disappears (after a short grace period)
+or another one scores `SERVO_LOCK_BONUS`× higher, so two similar people no longer make it hunt back and
+forth. `Average` mode points at the centre of mass of everybody visible (it may point at nobody if people
+stand on opposite sides). A person the turret can follow always ends up centred; an echo that rides with the
+turret never does, so the runaway guard learns *that* as a ghost and masks it.

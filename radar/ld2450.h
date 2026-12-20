@@ -29,7 +29,12 @@ public:
 
     // Tell the driver whether the turret is currently rotating (enables clutter learning).
     void setTurning(bool t) { _turning = t; }
+    // Estimated cumulative turret rotation (deg, + = right) — a real static object only looks
+    // 'fixed' in the radar frame if the turret has NOT really turned.
+    void setRotation(float deg) { _rotDeg = deg; }
     uint8_t clutterCount() const;
+    // Mask a radar-frame position as a fixed ghost (called by the servo's runaway guard).
+    void    addClutter(int16_t x, int16_t y);
 
     const RadarTarget& target(uint8_t i) const { return _targets[i]; }
     uint8_t  activeTargets() const;
@@ -48,12 +53,14 @@ private:
     uint32_t        _rxBytes     = 0;
     bool            _hasFrame    = false;
 
-    struct Spot { int16_t x, y; uint32_t firstMs, lastMs, turnMs; bool used; };
+    struct Spot { int16_t x, y; uint32_t firstMs, lastMs, turnMs; bool used; float rot0; };
     Spot    _cand[6]{};                       // candidate radar-frame-fixed echoes
     Spot    _clutter[RADAR_CLUTTER_MAX]{};    // learned, masked
     bool    _turning       = false;
+    float   _rotDeg        = 0.0f;
     uint32_t _lastFrameClutterMs = 0;
     void processClutter(uint32_t now);
+    void storeClutter(int16_t x, int16_t y, uint32_t now);
 
     void parseFrame();
     bool configure();
