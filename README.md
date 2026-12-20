@@ -2,7 +2,7 @@
 
 ![ESP32](https://img.shields.io/badge/ESP32-Arduino-E7352C?logo=espressif&logoColor=white) ![C++](https://img.shields.io/badge/C%2B%2B-PlatformIO-00599C?logo=cplusplus&logoColor=white) ![Radar](https://img.shields.io/badge/Radar-LD2450%2024%20GHz-8a2be2) ![WiFi CSI](https://img.shields.io/badge/Sensing-WiFi%20CSI-1f6feb) ![License](https://img.shields.io/badge/License-AGPL--3.0-red)
 
-ESP32 platform for human presence detection in defence scenarios. Fuses a 24 GHz mmWave radar with WiFi Channel State Information (CSI) sensing to detect targets both in line-of-sight and through walls. A continuous-rotation servo turret auto-tracks the highest-threat target, a dual WS2812 LED strip provides a heads-up display and a passive buzzer gives audible range alerts. All sensor data streams in real time to a mobile-friendly web dashboard over WiFi.
+ESP32 platform for human presence detection in defence scenarios. Fuses a 24 GHz mmWave radar with WiFi Channel State Information (CSI) sensing to detect targets both in line-of-sight and through walls. A continuous-rotation servo turret auto-tracks the targets (default: centre of everyone between 1.2 m and 3 m), a dual WS2812 LED strip provides a heads-up display and a passive buzzer gives audible range alerts. All sensor data streams in real time to a mobile-friendly web dashboard over WiFi.
 
 ---
 
@@ -201,9 +201,9 @@ An SM-S430R continuous-rotation servo sweeps to keep the selected radar target c
 
 | Mode | Behaviour |
 |------|-----------|
-| `HIGHEST_THREAT` | Tracks the target with the highest threat score (default) |
+| `HIGHEST_THREAT` | Tracks the target with the highest threat score |
 | `NEAREST` | Tracks the closest valid target |
-| `AVERAGE` | Points toward the centroid of all valid targets |
+| `AVERAGE` | Points toward the centroid of all valid targets (default) |
 
 **Control loop** (runs every 10 ms in `taskIO`):
 

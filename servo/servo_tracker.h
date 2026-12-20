@@ -47,7 +47,7 @@ public:
     void            setStopTrim(int us);   // persisted in NVS
 
 private:
-    volatile ServoTrackMode _mode      = ServoTrackMode::HIGHEST_THREAT;
+    volatile ServoTrackMode _mode      = ServoTrackMode::AVERAGE;
     ServoState     _state             = ServoState::IDLE;
     float          _targetAzimuth     = 0.0f;   // filtered azimuth
     float          _currentDeviation  = 0.0f;   // µs actually output (after slew limit)
