@@ -68,7 +68,6 @@ canvas{border:1px solid #333;display:block;margin:0 auto}
     <button onclick="trim(-2)">&minus;</button>
     <span class="val" id="trimVal">0</span> &micro;s
     <button onclick="trim(2)">+</button>
-    <span style="color:#888">(if the servo creeps when stopped)</span>
   </div>
 </div>
 
