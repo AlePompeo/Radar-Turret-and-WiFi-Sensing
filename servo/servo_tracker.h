@@ -11,32 +11,37 @@ enum class ServoTrackMode : uint8_t {
 };
 
 enum class ServoState : uint8_t {
-    IDLE,       // no target ever seen, or search timed out
-    TRACKING,   // target visible, following it
-    SEARCHING   // unused — kept for web UI compatibility
+    IDLE,       // no target, or hold time expired
+    TRACKING,   // target visible (or held through a dropped frame)
+    SEARCHING   // reserved — not implemented, kept for web UI compatibility
 };
 
 class ServoTracker {
 public:
     void begin();
     void update(const LD2450& radar);
-    void sweep();  // diagnostic: 0° → 90° → 180° → 90°, call once
+    void sweep();  // diagnostic: full-speed A → stop → B → stop. Blocks; run from its own task.
 
-    // Returns display angle 0-180° (90=center) for web UI
-    float           currentAngleDeg() const { return _targetAzimuth + 90.0f; }
+    // Tracked azimuth mapped to 0-180° (90 = straight ahead) for the web UI.
+    // The servo is continuous-rotation, so this is NOT a servo shaft angle.
+    float           displayAngleDeg() const { return _targetAzimuth + 90.0f; }
     ServoTrackMode  mode()            const { return _mode; }
     ServoState      state()           const { return _state; }
+    bool            sweeping()        const { return _sweeping; }
     void            setMode(ServoTrackMode m) { _mode = m; }
-    void            setStopTrim(int us)       { _stopTrim = us; }
+    void            setStopTrim(int us);   // persisted in NVS
 
 private:
-    ServoTrackMode _mode             = ServoTrackMode::HIGHEST_THREAT;
-    ServoState     _state            = ServoState::IDLE;
-    float          _targetAzimuth   = 0.0f;
-    int            _currentDeviation = 0;
-    bool           _inDeadband       = false;
-    uint32_t       _lastTargetMs     = 0;
-    int            _stopTrim         = SERVO_STOP_TRIM;
+    volatile ServoTrackMode _mode      = ServoTrackMode::HIGHEST_THREAT;
+    ServoState     _state             = ServoState::IDLE;
+    float          _targetAzimuth     = 0.0f;   // filtered azimuth
+    int            _currentDeviation  = 0;      // µs actually output (after slew limit)
+    int            _lastTargetDev     = 0;      // last commanded target, reused during hold
+    bool           _inDeadband        = false;
+    uint32_t       _lastTargetMs      = 0;
+    uint32_t       _lastSeq           = 0;
+    volatile int   _stopTrim          = SERVO_STOP_TRIM;
+    volatile bool  _sweeping          = false;
 
     // Returns the radar azimuth to track, or NaN if no valid target.
     float selectAzimuth(const LD2450& radar) const;

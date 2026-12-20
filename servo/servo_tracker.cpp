@@ -1,79 +1,108 @@
 #include "servo_tracker.h"
 #include "../config.h"
 #include <ESP32Servo.h>
+#include <Preferences.h>
 #include <math.h>
 
-static Servo _servo;
+static Servo       _servo;
+static Preferences _prefs;
 
 void ServoTracker::begin() {
+    _prefs.begin("servo", true);
+    _stopTrim = _prefs.getInt("trim", SERVO_STOP_TRIM);
+    _prefs.end();
+
     _servo.setPeriodHertz(50);
     bool ok = _servo.attach(SERVO_PIN, SERVO_MIN_US, SERVO_MAX_US);
     Serial.printf("[SERVO] attach GPIO%d stop=%d min=%d max=%d -> %s\n",
                   SERVO_PIN, SERVO_STOP_US, SERVO_MIN_US, SERVO_MAX_US,
                   ok ? "OK" : "FAIL");
     _servo.writeMicroseconds(SERVO_STOP_US + _stopTrim);
-    Serial.printf("[SERVO] stopped (neutral %d us)\n", SERVO_STOP_US + _stopTrim);
+    Serial.printf("[SERVO] stopped (neutral %d us, trim %+d)\n",
+                  SERVO_STOP_US + (int)_stopTrim, (int)_stopTrim);
+}
+
+void ServoTracker::setStopTrim(int us) {
+    if (us == _stopTrim) return;
+    _stopTrim = us;
+    _prefs.begin("servo", false);
+    _prefs.putInt("trim", us);
+    _prefs.end();
 }
 
 void ServoTracker::update(const LD2450& radar) {
-    const int stopUs = SERVO_STOP_US + _stopTrim;
-    uint32_t  now    = millis();
+    if (_sweeping) return;   // diagnostic sweep owns the output
 
-    float azimuth  = selectAzimuth(radar);
-    bool  hasTarget = !isnan(azimuth);
+    const int stopUs = SERVO_STOP_US + _stopTrim;
+    const uint32_t now = millis();
+
+    float azimuth = selectAzimuth(radar);
     int   targetDeviation = 0;
 
-    if (hasTarget) {
-        _lastTargetMs  = now;
-        _targetAzimuth = azimuth;
-        _state         = ServoState::TRACKING;
+    if (!isnan(azimuth)) {
+        // Low-pass once per radar frame (not per 10 ms call), restart on acquisition.
+        if (_state != ServoState::TRACKING) {
+            _targetAzimuth = azimuth;
+            _lastSeq       = radar.frameSeq();
+        } else if (radar.frameSeq() != _lastSeq) {
+            _lastSeq       = radar.frameSeq();
+            _targetAzimuth += SERVO_AZ_ALPHA * (azimuth - _targetAzimuth);
+        }
+        _lastTargetMs = now;
+        _state        = ServoState::TRACKING;
 
         // Hysteresis deadband: enter stop zone at DEADBAND_DEG, leave only at REACTIVATE_DEG.
-        // Prevents jitter while still centering precisely.
-        if (fabsf(azimuth) <= SERVO_DEADBAND_DEG)
-            _inDeadband = true;
-        else if (fabsf(azimuth) >= SERVO_REACTIVATE_DEG)
-            _inDeadband = false;
+        float a = fabsf(_targetAzimuth);
+        if (a <= SERVO_DEADBAND_DEG)          _inDeadband = true;
+        else if (a >= SERVO_REACTIVATE_DEG)   _inDeadband = false;
 
         if (!_inDeadband) {
-            float dir   = SERVO_INVERT ? -1.0f : 1.0f;
-            targetDeviation = (int)(dir * SERVO_KP * azimuth);
+            float dir = SERVO_INVERT ? -1.0f : 1.0f;
+            targetDeviation = (int)(dir * SERVO_KP * _targetAzimuth);
             targetDeviation = constrain(targetDeviation, -SERVO_MAX_DEV_NEG, SERVO_MAX_DEV_POS);
         }
+        _lastTargetDev = targetDeviation;
+
+    } else if (_state == ServoState::TRACKING && (now - _lastTargetMs) < SERVO_HOLD_MS) {
+        // Bridge dropped radar frames: keep the last command instead of stopping.
+        targetDeviation = _lastTargetDev;
 
     } else {
+        _state         = ServoState::IDLE;
+        _inDeadband    = false;
         _targetAzimuth = 0.0f;
-
-        if (_state == ServoState::TRACKING &&
-            (now - _lastTargetMs) >= SERVO_IDLE_MS) {
-            _state      = ServoState::IDLE;
-            _inDeadband = false;
-        }
-        // IDLE: targetDeviation stays 0 → servo decelerates to stop via slew rate
+        _lastTargetDev = 0;
+        // targetDeviation stays 0 → servo decelerates to stop via the slew limiter
     }
 
     // Slew rate limiter on OUTPUT — prevents sudden direction flips
-    int slewDelta = targetDeviation - _currentDeviation;
-    slewDelta = constrain(slewDelta, -SERVO_SLEW_US_PER_CALL, SERVO_SLEW_US_PER_CALL);
+    int slewDelta = constrain(targetDeviation - _currentDeviation,
+                              -SERVO_SLEW_US_PER_CALL, SERVO_SLEW_US_PER_CALL);
     _currentDeviation += slewDelta;
 
     _servo.writeMicroseconds(stopUs + _currentDeviation);
 }
 
 void ServoTracker::sweep() {
+    if (_sweeping) return;
+    _sweeping = true;
+    const int stopUs = SERVO_STOP_US + _stopTrim;
     Serial.println("[SERVO] sweep start");
-    // For continuous rotation: pulse < 1500 = one dir, > 1500 = other dir
+    // Continuous rotation: pulse < neutral = one direction, > neutral = the other
     struct { int us; int ms; } steps[] = {
         {SERVO_MIN_US,  600},   // full speed dir A
-        {SERVO_STOP_US, 300},   // stop
+        {stopUs,        300},   // stop
         {SERVO_MAX_US,  600},   // full speed dir B
-        {SERVO_STOP_US, 300},   // stop
+        {stopUs,        300},   // stop
     };
     for (auto& s : steps) {
         _servo.writeMicroseconds(s.us);
         Serial.printf("[SERVO] sweep -> %d us\n", s.us);
-        delay(s.ms);
+        vTaskDelay(pdMS_TO_TICKS(s.ms));
     }
+    _currentDeviation = 0;   // tracker resumes from neutral
+    _lastTargetDev    = 0;
+    _sweeping         = false;
     Serial.println("[SERVO] sweep done");
 }
 

@@ -39,21 +39,24 @@ static void taskIO(void*) {
 
     for (;;) {
         // Radar read + servo update first — no blocking code in between
-        radar.update();
+        bool radarChanged = radar.update();   // new frame, or watchdog cleared stale targets
         servoTracker.update(radar);
 
         // IMU changes slowly: 50ms cadence is plenty, saves I2C time every loop
         uint32_t now = millis();
+        bool imuRead = false;
         if (imuSensor.ready() && (now - lastImuMs) >= 50) {
             head = imuSensor.read();
             lastImuMs = now;
+            imuRead = true;
         }
 
         float      nearest = radar.nearestDistance();
         AlertLevel alert   = computeAlert(nearest, wifiPresent);
         buzzer.setLevel(alert);
         buzzer.update();
-        hud.update(radar, head);
+        // Radar emits ~10 frames/s: redrawing the LEDs at 100 Hz was wasted work.
+        if (radarChanged || imuRead) hud.update(radar, head);
 
         // Single mutex take per loop: write snapshot + read wifiPresent for next iteration
         xSemaphoreTake(gMutex, portMAX_DELAY);
@@ -63,7 +66,7 @@ static void taskIO(void*) {
         gSnap.nearestMm      = nearest;
         gSnap.head           = head;
         gSnap.alert          = alert;
-        gSnap.servoAngleDeg  = servoTracker.currentAngleDeg();
+        gSnap.servoAngleDeg  = servoTracker.displayAngleDeg();
         gSnap.servoMode      = servoTracker.mode();
         gSnap.servoState     = servoTracker.state();
         wifiPresent          = gSnap.humanPresent;
@@ -76,7 +79,11 @@ static void taskIO(void*) {
 // Core 1, priority 3 — CSI variance + RSSI scoring
 static void taskSense(void*) {
     for (;;) {
-        csiSensor.update();
+        xSemaphoreTake(gMutex, portMAX_DELAY);
+        bool radarBusy = gSnap.activeTargets > 0;
+        xSemaphoreGive(gMutex);
+
+        csiSensor.update(radarBusy);
 
         xSemaphoreTake(gMutex, portMAX_DELAY);
         gSnap.csiScore      = csiSensor.csiScore();
@@ -92,26 +99,36 @@ static void taskSense(void*) {
 
 // Core 0, priority 2 — WebSocket push
 static void taskWeb(void*) {
-    TickType_t lastPush = xTaskGetTickCount();
+    TickType_t lastWake = xTaskGetTickCount();
+#if DEBUG_STACK_LOG
+    uint32_t lastLog = 0;
+#endif
     for (;;) {
-        if ((xTaskGetTickCount() - lastPush) >= pdMS_TO_TICKS(WEB_PUSH_MS)) {
-            lastPush = xTaskGetTickCount();
+        vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(WEB_PUSH_MS));
 
-            SensorSnapshot snap;
-            xSemaphoreTake(gMutex, portMAX_DELAY);
-            snap = gSnap;
-            xSemaphoreGive(gMutex);
+        SensorSnapshot snap;
+        xSemaphoreTake(gMutex, portMAX_DELAY);
+        snap = gSnap;
+        xSemaphoreGive(gMutex);
 
-            webApp.pushUpdate(snap);
+        webApp.pushUpdate(snap);
+
+#if DEBUG_STACK_LOG
+        if (millis() - lastLog > 30000) {
+            lastLog = millis();
+            Serial.printf("[STACK] web free=%u  heap=%u\n",
+                          (unsigned)uxTaskGetStackHighWaterMark(nullptr) * 4, ESP.getFreeHeap());
         }
-
-        vTaskDelay(pdMS_TO_TICKS(10));
+#endif
     }
 }
 
 void setup() {
     Serial.begin(115200);
 
+    gMutex = xSemaphoreCreateMutex();   // before anything that can touch gSnap
+
+    Serial2.setRxBufferSize(512);       // must precede begin(); survives long I2C/NVS stalls
     Serial2.begin(RADAR_BAUD, SERIAL_8N1, RADAR_RX_PIN, RADAR_TX_PIN);
     radar.begin(Serial2);
 
@@ -122,7 +139,7 @@ void setup() {
     buzzer.begin();
 
     WiFi.setSleep(false);
-    WiFi.mode(WIFI_AP_STA);
+    WiFi.mode(WIFI_RADIO_MODE);
     WiFi.softAP(WIFI_SSID, WIFI_PASS);
     Serial.print("[INFO] AP IP: ");
     Serial.println(WiFi.softAPIP());
@@ -132,13 +149,11 @@ void setup() {
     webApp.setServoTracker(&servoTracker);
     webApp.begin();
 
-    gMutex = xSemaphoreCreateMutex();
-
     xTaskCreatePinnedToCore(taskIO,    "taskIO",    8192, nullptr, 8, nullptr, 1);
     xTaskCreatePinnedToCore(taskSense, "taskSense", 4096, nullptr, 3, nullptr, 1);
     xTaskCreatePinnedToCore(taskWeb,   "taskWeb",   8192, nullptr, 2, nullptr, 0);
+
+    vTaskDelete(nullptr);   // free the Arduino loop task's 8 KB stack; loop() is never used
 }
 
-void loop() {
-    vTaskDelay(portMAX_DELAY);
-}
+void loop() {}

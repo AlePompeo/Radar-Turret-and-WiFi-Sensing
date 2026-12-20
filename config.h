@@ -22,9 +22,21 @@
 #define BUZZER_PIN       25
 #define BUZZER_LEDC_CH   14   // fixed LEDC channel — must not overlap ESP32Servo channels (0-13)
 
+// WiFi radio mode. CSI is collected on received frames; WIFI_AP_STA is the
+// tested configuration. WIFI_AP alone may lower overhead (STA is never used) —
+// try it and confirm CSI scores still move before keeping it.
+#define WIFI_RADIO_MODE  WIFI_AP_STA
+
+// Log FreeRTOS stack high-water marks every 30 s (set 1 to size task stacks)
+#define DEBUG_STACK_LOG  0
+
 // WiFi soft-AP
 #define WIFI_SSID        "Sensing"
 #define WIFI_PASS        "defence123"
+
+// Radar watchdog: if no valid frame arrives for this long, all targets are
+// invalidated (stops buzzer/servo acting on stale data after a cable fault).
+#define RADAR_TIMEOUT_MS   500
 
 // Minimum valid target distance — filters near-field ghost echoes after fast departures (mm)
 #define RADAR_MIN_DIST_MM  700
@@ -52,9 +64,14 @@
 #define SERVO_MAX_US       2000   // full speed direction B
 // P-controller: us = SERVO_STOP_US + SERVO_KP * azimuth_deg
 #define SERVO_KP               4.0f
-#define SERVO_DEADBAND_DEG     8.0f   // stop rotating when within ±9° of center
-#define SERVO_REACTIVATE_DEG   14.0f  // resume rotating when error exceeds ±12° (hysteresis)
-#define SERVO_IDLE_MS          20    // ms with no targets before stopping
+#define SERVO_DEADBAND_DEG     8.0f   // stop rotating when within ±8° of center
+#define SERVO_REACTIVATE_DEG   14.0f  // resume rotating when error exceeds ±14° (hysteresis)
+// After the last target disappears the servo keeps its previous command for this
+// long before decelerating. The LD2450 often drops single frames (~100 ms each);
+// without this the turret stutters on every missed frame.
+#define SERVO_HOLD_MS          250
+// Azimuth low-pass applied once per radar frame (1.0 = no filtering).
+#define SERVO_AZ_ALPHA         0.6f
 // Set to true if rotation direction is inverted on your mount
 #define SERVO_INVERT         true
 // Slew rate on servo OUTPUT command (µs per ~10ms call).
@@ -65,8 +82,3 @@
 // Reduce SERVO_MAX_DEV_NEG until both directions feel equally fast.
 #define SERVO_MAX_DEV_POS      110   // slow direction cap (µs from neutral)
 #define SERVO_MAX_DEV_NEG       30   // fast direction cap — increase if too slow L→R
-// Search sweep: activates only when target is lost during active tracking.
-// Sweeps ±20° (mapped to ±SERVO_SEARCH_DEV_US) until target is reacquired.
-#define SERVO_SEARCH_DEV_US    35     // search speed (35/500 × 360 ≈ 25 deg/s)
-#define SERVO_SEARCH_SWEEP_MS  800    // time per direction: 25 deg/s × 0.8s ≈ 20°
-#define SERVO_SEARCH_TIMEOUT_MS 2000  // stop searching after 2 s
