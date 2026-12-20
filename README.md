@@ -210,7 +210,7 @@ An SM-S430R continuous-rotation servo sweeps to keep the selected radar target c
 1. Compute target azimuth via the selected mode.
 2. Apply **hysteresis deadband**: enter stop zone at ±8°, resume only when error exceeds ±14°. Prevents oscillation around centre.
 3. Compute deviation: `deviation_us = KP × azimuth_deg` (KP = 4.0), constrained to asymmetric speed caps (`SERVO_MAX_DEV_POS` / `SERVO_MAX_DEV_NEG`) to compensate for the servo's physical CW/CCW speed difference.
-4. Apply **slew rate limiter**: output pulse width can change by at most `SERVO_SLEW_US_PER_CALL` (5 µs) per call → smooth acceleration, no sudden direction flips.
+4. Apply a **time-based slew limiter**: speed builds up at most `SERVO_ACCEL_US_PER_S` (500 µs/s) and is released at `SERVO_BRAKE_US_PER_S` (1500 µs/s); reversals pass through neutral → smooth acceleration, quick stop when centred, no sudden direction flips.
 5. Write `SERVO_STOP_US + SERVO_STOP_TRIM + currentDeviation` to the servo.
 
 When a target disappears the servo keeps its last command for `SERVO_HOLD_MS` (bridges dropped radar frames), then decelerates to stop via the slew limiter. The azimuth is low-pass filtered once per radar frame (`SERVO_AZ_ALPHA`). `SERVO_STOP_TRIM` is a runtime-adjustable ±µs offset (set via `/servo/trim?us=N`, saved in NVS and restored at boot) to calibrate the true neutral of the specific servo unit.
@@ -393,7 +393,12 @@ All parameters are in `config.h`. No recompilation required for trim and mode �
 | `SERVO_AZ_ALPHA` | 0.6 | Per-frame azimuth low-pass (1.0 = off) |
 | `RADAR_TIMEOUT_MS` | 500 | No radar frame for this long → targets invalidated |
 | `SERVO_INVERT` | true | Invert rotation direction |
-| `SERVO_SLEW_US_PER_CALL` | 5 | Max pulse width change per 10 ms call (smooth acceleration) |
+| `SERVO_ACCEL_US_PER_S` | 500 | Max rate at which servo speed builds up (µs/s) |
+| `SERVO_BRAKE_US_PER_S` | 1500 | Max rate at which servo speed is released (µs/s) |
+| `IO_LOOP_MS` | 5 | Radar poll / servo loop period |
+| `IMU_PERIOD_MS` | 20 | BNO055 read period (own task) |
+| `WEB_MIN_PUSH_MS` | 40 | Minimum interval between dashboard pushes (pushes are event-driven) |
+| `DEBUG_PERF_LOG` | 0 | 1 = print loop timing, stack and heap every 5 s |
 | `SERVO_MAX_DEV_POS` | 110 µs | Speed cap, slow direction |
 | `SERVO_MAX_DEV_NEG` | 30 µs | Speed cap, fast direction (tune to match physical speeds) |
 

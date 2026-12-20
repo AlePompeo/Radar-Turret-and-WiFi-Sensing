@@ -2,7 +2,6 @@
 #include <Arduino.h>
 #include "../config.h"
 #include "../radar/ld2450.h"
-#include "../imu/bno055_imu.h"
 
 enum class ServoTrackMode : uint8_t {
     HIGHEST_THREAT = 0,
@@ -35,7 +34,9 @@ private:
     volatile ServoTrackMode _mode      = ServoTrackMode::HIGHEST_THREAT;
     ServoState     _state             = ServoState::IDLE;
     float          _targetAzimuth     = 0.0f;   // filtered azimuth
-    int            _currentDeviation  = 0;      // µs actually output (after slew limit)
+    float          _currentDeviation  = 0.0f;   // µs actually output (after slew limit)
+    uint32_t       _lastUpdateMs      = 0;
+    int            _lastOutUs         = 0;      // last pulse written (skip redundant writes)
     int            _lastTargetDev     = 0;      // last commanded target, reused during hold
     bool           _inDeadband        = false;
     uint32_t       _lastTargetMs      = 0;

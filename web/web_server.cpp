@@ -229,8 +229,12 @@ static const char* alertLabel(AlertLevel a) {
 }
 
 void WebApp::begin() {
-    _ws.onEvent([](AsyncWebSocket*, AsyncWebSocketClient*, AwsEventType type,
-                   void*, uint8_t*, size_t) { (void)type; });
+    // TCP_NODELAY: without it Nagle holds small WebSocket frames back waiting for an
+    // ACK, adding tens of ms of dashboard latency.
+    _ws.onEvent([](AsyncWebSocket*, AsyncWebSocketClient* c, AwsEventType type,
+                   void*, uint8_t*, size_t) {
+        if (type == WS_EVT_CONNECT && c && c->client()) c->client()->setNoDelay(true);
+    });
     _server.addHandler(&_ws);
 
     _server.on("/", HTTP_GET, [](AsyncWebServerRequest* req) {

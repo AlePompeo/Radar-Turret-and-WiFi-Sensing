@@ -17,7 +17,9 @@ void ServoTracker::begin() {
     Serial.printf("[SERVO] attach GPIO%d stop=%d min=%d max=%d -> %s\n",
                   SERVO_PIN, SERVO_STOP_US, SERVO_MIN_US, SERVO_MAX_US,
                   ok ? "OK" : "FAIL");
-    _servo.writeMicroseconds(SERVO_STOP_US + _stopTrim);
+    _lastOutUs = SERVO_STOP_US + _stopTrim;
+    _servo.writeMicroseconds(_lastOutUs);
+    _lastUpdateMs = millis();
     Serial.printf("[SERVO] stopped (neutral %d us, trim %+d)\n",
                   SERVO_STOP_US + (int)_stopTrim, (int)_stopTrim);
 }
@@ -75,12 +77,26 @@ void ServoTracker::update(const LD2450& radar) {
         // targetDeviation stays 0 → servo decelerates to stop via the slew limiter
     }
 
-    // Slew rate limiter on OUTPUT — prevents sudden direction flips
-    int slewDelta = constrain(targetDeviation - _currentDeviation,
-                              -SERVO_SLEW_US_PER_CALL, SERVO_SLEW_US_PER_CALL);
-    _currentDeviation += slewDelta;
+    // Time-based slew limiter on OUTPUT: loop-rate independent, brakes faster than it
+    // accelerates, and a direction reversal always passes through neutral.
+    uint32_t dtMs = now - _lastUpdateMs;
+    _lastUpdateMs = now;
+    if (dtMs > 50) dtMs = 50;                       // after a stall, don't jump
+    float goal = (float)targetDeviation;
+    if (_currentDeviation * goal < 0.0f) goal = 0.0f;
+    float rate = (fabsf(goal) < fabsf(_currentDeviation)) ? SERVO_BRAKE_US_PER_S
+                                                          : SERVO_ACCEL_US_PER_S;
+    float maxStep = rate * (float)dtMs * 0.001f;
+    float step    = goal - _currentDeviation;
+    if (step >  maxStep) step =  maxStep;
+    if (step < -maxStep) step = -maxStep;
+    _currentDeviation += step;
 
-    _servo.writeMicroseconds(stopUs + _currentDeviation);
+    int outUs = stopUs + (int)lroundf(_currentDeviation);
+    if (outUs != _lastOutUs) {                       // skip redundant LEDC writes
+        _servo.writeMicroseconds(outUs);
+        _lastOutUs = outUs;
+    }
 }
 
 void ServoTracker::sweep() {
@@ -100,8 +116,10 @@ void ServoTracker::sweep() {
         Serial.printf("[SERVO] sweep -> %d us\n", s.us);
         vTaskDelay(pdMS_TO_TICKS(s.ms));
     }
-    _currentDeviation = 0;   // tracker resumes from neutral
+    _currentDeviation = 0.0f;   // tracker resumes from neutral
     _lastTargetDev    = 0;
+    _lastOutUs        = stopUs;
+    _lastUpdateMs     = millis();
     _sweeping         = false;
     Serial.println("[SERVO] sweep done");
 }
