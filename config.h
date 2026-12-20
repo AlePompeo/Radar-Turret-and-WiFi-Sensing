@@ -49,11 +49,22 @@
 // clutter and masked within RADAR_CLUTTER_MASK_MM. Entries expire if never seen again.
 #define RADAR_CLUTTER_LEARN      1
 #define RADAR_CLUTTER_LEARN_MS   3000
+// ...and the estimated net turret rotation over that time must be at least this. Deliberately
+// large: a walking person that the turret follows ALSO stays put in the radar frame, so only a
+// long, one-way rotation is trusted here. The faster path is the runaway guard in ServoTracker,
+// which learns the target it failed to centre (a followed person gets centred, an echo never does):
+#define RADAR_CLUTTER_MIN_ROT_DEG 150.0f
 #define RADAR_CLUTTER_MATCH_MM   200
 #define RADAR_CLUTTER_MASK_MM    400
 #define RADAR_CLUTTER_MAX        4
 #define RADAR_CLUTTER_MAX_SPEED  16        // cm/s: faster targets are never learned
-#define RADAR_CLUTTER_EXPIRE_MS  600000
+#define RADAR_CLUTTER_EXPIRE_MS  180000
+// A learned spot is released as soon as a target there moves faster than this (cm/s): echoes
+// have ~zero Doppler, a person walking into the masked area does not.
+#define RADAR_CLUTTER_RELEASE_SPEED 40
+// The runaway guard learns the unsettled target as clutter only if it stayed within this
+// distance (radar-frame mm) of where it was when the turret started chasing it:
+#define SERVO_GHOST_STAY_MM      150
 
 // Minimum valid target distance — filters near-field ghost echoes after fast departures (mm)
 #define RADAR_MIN_DIST_MM  700
@@ -102,11 +113,11 @@
 
 // Manual control (dashboard arrows): one tap = one small step, then the turret stops by itself.
 // The turret has NO position sensor, so a step is a timed pulse: time = angle / angular speed.
-// Calibrate SERVO_MANUAL_DEG_PER_S_* on the real hardware (see README) — the defaults are
+// Calibrate SERVO_DEG_PER_S_* on the real hardware (see README) — the defaults are
 // estimates. Taps made while a step is still running add to it (up to SERVO_MANUAL_MAX_STEPS).
 #define SERVO_MANUAL_STEP_DEG        5.0f
-#define SERVO_MANUAL_DEG_PER_S_RIGHT 21.0f   // measured angular speed at manual speed, right
-#define SERVO_MANUAL_DEG_PER_S_LEFT  21.0f   // ... and left (the two caps equalise it roughly)
+#define SERVO_DEG_PER_S_RIGHT   21.0f   // turret angular speed at the speed cap, turning right
+#define SERVO_DEG_PER_S_LEFT    21.0f   // ... and left (the two caps equalise it roughly)
 #define SERVO_MANUAL_MAX_STEPS       5
 // Manual steps are short, so they use a much faster ramp than tracking: with the slow tracking
 // ramp a left step (cap 110 us) would spend most of its time still accelerating.
@@ -114,6 +125,13 @@
 // Percentage of the per-direction tracking speed caps (SERVO_MAX_DEV_*) used while stepping.
 // Lower = slower and more precise; scale DEG_PER_S accordingly if you change it.
 #define SERVO_MANUAL_SPEED_PCT       100
+
+// Several targets: keep following the one already being tracked. A different target must score
+// SERVO_LOCK_BONUS times higher to take over, otherwise two similar people would make the turret
+// flip between them on every radar frame. "Same target" = within these gates of the last pick.
+#define SERVO_LOCK_AZ_DEG       15.0f
+#define SERVO_LOCK_DIST_MM      600.0f
+#define SERVO_LOCK_BONUS        1.7f
 
 // Ghost / runaway protection.
 // A target must be seen in this many consecutive radar frames before the turret starts to

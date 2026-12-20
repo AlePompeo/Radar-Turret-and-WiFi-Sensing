@@ -179,6 +179,21 @@ static inline int32_t dist2(int16_t ax, int16_t ay, int16_t bx, int16_t by) {
     return dx * dx + dy * dy;
 }
 
+void LD2450::storeClutter(int16_t x, int16_t y, uint32_t now) {
+    Spot* slot = &_clutter[0];
+    for (auto& c : _clutter) { if (!c.used) { slot = &c; break; } if (c.lastMs < slot->lastMs) slot = &c; }
+    *slot = {x, y, now, now, 0, true, 0.0f};
+    Serial.printf("[RADAR] radar-fixed ghost learned at x=%d y=%d (%.0f mm) -> masked (%u entries)\n",
+                  x, y, sqrtf((float)x * x + (float)y * y), (unsigned)clutterCount());
+}
+
+void LD2450::addClutter(int16_t x, int16_t y) {
+    const int32_t m2 = (int32_t)RADAR_CLUTTER_MATCH_MM * RADAR_CLUTTER_MATCH_MM;
+    for (const auto& c : _clutter)                     // already masked here
+        if (c.used && dist2(x, y, c.x, c.y) <= m2) return;
+    storeClutter(x, y, millis());
+}
+
 // Learns echoes that stay put in the RADAR frame while the turret rotates, and masks them.
 void LD2450::processClutter(uint32_t now) {
     uint32_t dt = now - _lastFrameClutterMs;
@@ -190,8 +205,10 @@ void LD2450::processClutter(uint32_t now) {
 
     for (auto& c : _clutter)                                  // forget clutter that vanished
         if (c.used && now - c.lastMs > RADAR_CLUTTER_EXPIRE_MS) c.used = false;
-    for (auto& c : _cand)                                     // drop stale candidates
-        if (c.used && now - c.lastMs > 1500) c.used = false;
+    // A radar-fixed echo shows up in EVERY frame (~90 ms apart): a candidate must be matched
+    // continuously. Someone who merely passes through the same spot again and again is a person.
+    for (auto& c : _cand)
+        if (c.used && now - c.lastMs > 500) c.used = false;
 
     for (uint8_t i = 0; i < MAX_TARGETS; i++) {
         RadarTarget& t = _targets[i];
@@ -199,7 +216,12 @@ void LD2450::processClutter(uint32_t now) {
 
         bool masked = false;
         for (auto& c : _clutter)
-            if (c.used && dist2(t.x_mm, t.y_mm, c.x, c.y) <= mask2) { c.lastMs = now; masked = true; }
+            if (c.used && dist2(t.x_mm, t.y_mm, c.x, c.y) <= mask2) {
+                if (abs((int)t.speed_cms) > RADAR_CLUTTER_RELEASE_SPEED) {   // moving: a real person
+                    c.used = false;
+                    Serial.printf("[RADAR] masked spot released (target moving %d cm/s)\n", (int)t.speed_cms);
+                } else { c.lastMs = now; masked = true; }
+            }
         if (masked) { t.valid = false; continue; }
 
         if (abs((int)t.speed_cms) > RADAR_CLUTTER_MAX_SPEED) continue;   // moving: not clutter
@@ -211,20 +233,16 @@ void LD2450::processClutter(uint32_t now) {
         if (!m) {                                             // new candidate (reuse oldest slot)
             Spot* slot = &_cand[0];
             for (auto& c : _cand) { if (!c.used) { slot = &c; break; } if (c.lastMs < slot->lastMs) slot = &c; }
-            *slot = {t.x_mm, t.y_mm, now, now, 0, true};      // anchor stays fixed: drift ⇒ real object
+            *slot = {t.x_mm, t.y_mm, now, now, 0, true, _rotDeg};   // anchor stays fixed: drift ⇒ real object
             continue;
         }
         m->lastMs = now;
         if (_turning) m->turnMs += dt;
-        if (m->turnMs >= RADAR_CLUTTER_LEARN_MS) {
-            Spot* slot = &_clutter[0];
-            for (auto& c : _clutter) { if (!c.used) { slot = &c; break; } if (c.lastMs < slot->lastMs) slot = &c; }
-            *slot = {m->x, m->y, now, now, 0, true};
+        if (m->turnMs >= RADAR_CLUTTER_LEARN_MS &&
+            fabsf(_rotDeg - m->rot0) >= RADAR_CLUTTER_MIN_ROT_DEG) {
+            storeClutter(m->x, m->y, now);
             m->used = false;
             t.valid = false;
-            Serial.printf("[RADAR] radar-fixed ghost learned at x=%d y=%d (%.0f mm) -> masked (%u entries)\n",
-                          slot->x, slot->y, sqrtf((float)slot->x*slot->x + (float)slot->y*slot->y),
-                          (unsigned)clutterCount());
         }
     }
 }

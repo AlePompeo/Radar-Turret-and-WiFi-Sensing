@@ -64,6 +64,7 @@ static void taskIO(void*) {
 #endif
         // Radar read + servo update first — no blocking code in between
         radar.setTurning(servoTracker.turning());
+        radar.setRotation(servoTracker.rotationEstimateDeg());
         bool radarChanged = radar.update();   // new frame, or watchdog cleared stale targets
 #if DEBUG_PERF_LOG
         uint32_t t1 = micros();

@@ -38,7 +38,7 @@ void ServoTracker::setControl(ServoControl c) {
 void ServoTracker::manualStep(int dir) {
     if (_control != ServoControl::MANUAL || dir == 0) return;
     dir = dir > 0 ? 1 : -1;
-    const float degPerS = (dir > 0 ? SERVO_MANUAL_DEG_PER_S_RIGHT : SERVO_MANUAL_DEG_PER_S_LEFT)
+    const float degPerS = (dir > 0 ? SERVO_DEG_PER_S_RIGHT : SERVO_DEG_PER_S_LEFT)
                           * (float)SERVO_MANUAL_SPEED_PCT / 100.0f;
     const uint32_t stepMs = (uint32_t)(SERVO_MANUAL_STEP_DEG / degPerS * 1000.0f);
     const uint32_t now    = millis();
@@ -70,7 +70,7 @@ void ServoTracker::setStopTrim(int us) {
     _prefs.end();
 }
 
-void ServoTracker::update(const LD2450& radar) {
+void ServoTracker::update(LD2450& radar) {
     if (_sweeping) return;   // diagnostic sweep owns the output
 
     const uint32_t now = millis();
@@ -144,8 +144,15 @@ void ServoTracker::update(const LD2450& radar) {
         _lastTargetDev = targetDeviation;
 
         // Runaway guard: tracking but never reaching the deadband for too long.
-        if (_inDeadband) { _lastSettledMs = now; _faultCount = 0; }   // genuinely centred
-        else if (now - _lastSettledMs > SERVO_RUNAWAY_MS) {
+        if (_inDeadband) { _lastSettledMs = now; _faultCount = 0; _refSet = false; }  // genuinely centred
+        else if (!_refSet) { _refX = _selX; _refY = _selY; _refSet = true; }         // chase just began
+        if (!_inDeadband && now - _lastSettledMs > SERVO_RUNAWAY_MS) {
+            // A person the turret follows ends up centred. A target that is still where it was in the
+            // RADAR frame after 5 s of chasing rides with the turret: an echo, not a person.
+            float gx = _selX - _refX, gy = _selY - _refY;
+            if (_refSet && gx * gx + gy * gy <= (float)SERVO_GHOST_STAY_MM * SERVO_GHOST_STAY_MM)
+                radar.addClutter((int16_t)_selX, (int16_t)_selY);
+            _refSet = false;
             uint32_t pause = SERVO_COOLDOWN_MS;
             for (uint8_t i = 0; i < _faultCount && pause < SERVO_COOLDOWN_MAX_MS; i++) pause *= 2;
             if (pause > SERVO_COOLDOWN_MAX_MS) pause = SERVO_COOLDOWN_MAX_MS;
@@ -170,6 +177,7 @@ void ServoTracker::update(const LD2450& radar) {
         _targetAzimuth = 0.0f;
         _lastTargetDev = 0;
         _lastSettledMs = now;                    // idle counts as settled
+        _refSet        = false;
         // targetDeviation stays 0 → servo decelerates to stop via the slew limiter
     }
 
@@ -191,6 +199,14 @@ void ServoTracker::drive(int targetDeviation, uint32_t now, float accel, float b
     if (step >  maxStep) step =  maxStep;
     if (step < -maxStep) step = -maxStep;
     _currentDeviation += step;
+
+    // Open-loop estimate of how far the turret has turned (for ghost-vs-person decisions).
+    {   float dirSign = SERVO_INVERT ? -1.0f : 1.0f;      // deviation sign that turns RIGHT
+        float right   = _currentDeviation * dirSign;      // >0: turning right, <0: left
+        float cap     = right >= 0 ? (SERVO_INVERT ? SERVO_MAX_DEV_NEG : SERVO_MAX_DEV_POS)
+                                    : (SERVO_INVERT ? SERVO_MAX_DEV_POS : SERVO_MAX_DEV_NEG);
+        float rate    = (right / cap) * (right >= 0 ? SERVO_DEG_PER_S_RIGHT : SERVO_DEG_PER_S_LEFT);
+        _rotEstDeg   += rate * (float)dtMs * 0.001f; }
 
     int outUs = stopUs + (int)lroundf(_currentDeviation);
     if (outUs != _lastOutUs) {                       // skip redundant LEDC writes
@@ -224,43 +240,53 @@ void ServoTracker::sweep() {
     Serial.println("[SERVO] sweep done");
 }
 
-float ServoTracker::selectAzimuth(const LD2450& radar) const {
-    switch (_mode) {
-        case ServoTrackMode::HIGHEST_THREAT: {
-            float bestScore = -1.0f;
-            const RadarTarget* best = nullptr;
-            for (uint8_t i = 0; i < LD2450::MAX_TARGETS; i++) {
-                const RadarTarget& t = radar.target(i);
-                if (!t.valid || t.distance_mm() < SERVO_MIN_TRACK_DIST_MM) continue;
-                float s = threatScore(t);
-                if (s > bestScore) { bestScore = s; best = &t; }
-            }
-            return best ? best->angle_deg() : NAN;
+float ServoTracker::selectAzimuth(const LD2450& radar) {
+    const uint32_t now = millis();
+
+    if (_mode == ServoTrackMode::AVERAGE) {
+        float sumX = 0, sumY = 0;
+        uint8_t n = 0;
+        for (uint8_t i = 0; i < LD2450::MAX_TARGETS; i++) {
+            const RadarTarget& t = radar.target(i);
+            if (!t.valid || t.distance_mm() < SERVO_MIN_TRACK_DIST_MM) continue;
+            sumX += t.x_mm; sumY += t.y_mm; n++;
         }
-        case ServoTrackMode::NEAREST: {
-            float minDist = 1e9f;
-            const RadarTarget* nearest = nullptr;
-            for (uint8_t i = 0; i < LD2450::MAX_TARGETS; i++) {
-                const RadarTarget& t = radar.target(i);
-                if (!t.valid || t.distance_mm() < SERVO_MIN_TRACK_DIST_MM) continue;
-                float d = t.distance_mm();
-                if (d < minDist) { minDist = d; nearest = &t; }
-            }
-            return nearest ? nearest->angle_deg() : NAN;
-        }
-        case ServoTrackMode::AVERAGE: {
-            float sumX = 0, sumY = 0;
-            uint8_t n = 0;
-            for (uint8_t i = 0; i < LD2450::MAX_TARGETS; i++) {
-                const RadarTarget& t = radar.target(i);
-                if (!t.valid || t.distance_mm() < SERVO_MIN_TRACK_DIST_MM) continue;
-                sumX += t.x_mm; sumY += t.y_mm; n++;
-            }
-            if (n == 0) return NAN;
-            return atan2f(sumX / n, sumY / n) * 57.2958f;
-        }
+        if (n == 0) return NAN;
+        _selX = sumX / n; _selY = sumY / n;
+        return atan2f(_selX, _selY) * 57.2958f;
     }
-    return NAN;
+
+    // THREAT / NEAREST with a lock on the current target, so that several similar people
+    // do not make the turret flip between them every frame.
+    const RadarTarget* best = nullptr;
+    float  bestScore  = -1.0f;
+    bool   bestIsLock = false, lockPresent = false;
+    for (uint8_t i = 0; i < LD2450::MAX_TARGETS; i++) {
+        const RadarTarget& t = radar.target(i);
+        if (!t.valid || t.distance_mm() < SERVO_MIN_TRACK_DIST_MM) continue;
+        float score = (_mode == ServoTrackMode::NEAREST) ? 1.0e6f / (t.distance_mm() + 1.0f)
+                                                         : threatScore(t);
+        bool isLock = _hasLock && fabsf(t.angle_deg() - _lockAz)     <= SERVO_LOCK_AZ_DEG &&
+                                  fabsf(t.distance_mm() - _lockDist) <= SERVO_LOCK_DIST_MM;
+        if (isLock) { lockPresent = true; score *= SERVO_LOCK_BONUS; }
+        if (score > bestScore) { bestScore = score; best = &t; bestIsLock = isLock; }
+    }
+
+    if (!best) {
+        if (_hasLock && (now - _lockSeenMs) > 2 * SERVO_HOLD_MS) _hasLock = false;
+        return NAN;
+    }
+    // The locked person flickered out of the frame while others are visible: wait (the servo
+    // holds its command) instead of jumping to somebody else straight away.
+    if (_hasLock && !lockPresent && (now - _lockSeenMs) < SERVO_HOLD_MS) return NAN;
+
+    _hasLock     = true;
+    _lockAz      = best->angle_deg();
+    _lockDist    = best->distance_mm();
+    _lockSeenMs  = now;
+    _selX = best->x_mm; _selY = best->y_mm;
+    (void)bestIsLock;
+    return best->angle_deg();
 }
 
 float ServoTracker::threatScore(const RadarTarget& t) const {
