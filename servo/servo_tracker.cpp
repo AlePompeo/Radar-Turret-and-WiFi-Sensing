@@ -13,10 +13,13 @@ void ServoTracker::begin() {
     _prefs.end();
 
     _servo.setPeriodHertz(50);
-    bool ok = _servo.attach(SERVO_PIN, SERVO_MIN_US, SERVO_MAX_US);
-    Serial.printf("[SERVO] attach GPIO%d stop=%d min=%d max=%d -> %s\n",
+    // attach() returns the LEDC channel number (0 for the first servo), NOT a bool:
+    // channel 0 would read as failure. attached() is the reliable check.
+    int  ch = _servo.attach(SERVO_PIN, SERVO_MIN_US, SERVO_MAX_US);
+    bool ok = _servo.attached();
+    Serial.printf("[SERVO] attach GPIO%d stop=%d min=%d max=%d -> %s (LEDC ch %d)\n",
                   SERVO_PIN, SERVO_STOP_US, SERVO_MIN_US, SERVO_MAX_US,
-                  ok ? "OK" : "FAIL");
+                  ok ? "OK" : "FAIL", ch);
     _lastOutUs = SERVO_STOP_US + _stopTrim;
     _servo.writeMicroseconds(_lastOutUs);
     _lastUpdateMs = millis();

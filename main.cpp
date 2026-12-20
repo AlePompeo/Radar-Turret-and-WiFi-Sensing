@@ -152,11 +152,12 @@ static void taskWeb(void*) {
 #if DEBUG_PERF_LOG
         if (millis() - lastLog > 5000) {
             lastLog = millis();
-            Serial.printf("[PERF] IO loop max=%uus  gap max=%uus (target %uus)  stack free IO=%uB web=%uB  heap=%u min=%u\n",
+            Serial.printf("[PERF] IO loop max=%uus  gap max=%uus (target %uus)  stack free IO=%uB web=%uB  heap=%u min=%u  radar: bytes=%u frames=%u online=%d\n",
                           (unsigned)gMaxLoopUs, (unsigned)gMaxGapUs, IO_LOOP_MS * 1000u,
                           (unsigned)uxTaskGetStackHighWaterMark(hIO),
                           (unsigned)uxTaskGetStackHighWaterMark(nullptr),
-                          ESP.getFreeHeap(), ESP.getMinFreeHeap());
+                          ESP.getFreeHeap(), ESP.getMinFreeHeap(),
+                          (unsigned)radar.rxBytes(), (unsigned)radar.frameSeq(), (int)radar.online());
             gMaxLoopUs = 0; gMaxGapUs = 0;
         }
 #endif
