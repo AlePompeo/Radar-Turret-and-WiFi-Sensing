@@ -245,6 +245,19 @@ A single-page application served from flash (no SD card). Connects via WebSocket
 
 ---
 
+
+### Screenshots
+
+Rendered from the real dashboard page (`web/web_server.cpp`) with simulated sensor data.
+
+| Radar — Auto | Radar — Manual (◄ ► steps) |
+|---|---|
+| ![Radar auto](docs/screenshots/dashboard-radar-auto.png) | ![Radar manual](docs/screenshots/dashboard-radar-manual.png) |
+
+| Presence (WiFi CSI) | Telemetry |
+|---|---|
+| ![Presence](docs/screenshots/dashboard-presence.png) | ![Telemetry](docs/screenshots/dashboard-telemetry.png) |
+
 ## FreeRTOS task model
 
 | Task | Core | Priority | Stack | Period |
