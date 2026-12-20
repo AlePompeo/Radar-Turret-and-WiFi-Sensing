@@ -39,6 +39,7 @@ public:
     // Estimated net rotation since boot, degrees, + = turned right (open loop, from the output).
     float           rotationEstimateDeg() const { return _rotEstDeg; }
     ServoControl    control()         const { return _control; }
+    int             stopTrim()        const { return _stopTrim; }
     void            setControl(ServoControl c);        // AUTO or MANUAL
     // One tap: turn SERVO_MANUAL_STEP_DEG to the left (-1) or right (+1), then stop.
     // Open loop (timed). Repeated taps while moving accumulate. Ignored in AUTO.
