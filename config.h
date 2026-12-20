@@ -95,6 +95,26 @@
 // long before decelerating. The LD2450 often drops single frames (~100 ms each);
 // without this the turret stutters on every missed frame.
 #define SERVO_HOLD_MS          250
+// Near-field echoes: a body right behind or beside the radar is reported as a CLOSE target in
+// front (the antenna is not blind to the rear). The servo ignores targets closer than this;
+// buzzer, LEDs and dashboard still show them.
+#define SERVO_MIN_TRACK_DIST_MM 1200
+
+// Manual control (dashboard arrows): one tap = one small step, then the turret stops by itself.
+// The turret has NO position sensor, so a step is a timed pulse: time = angle / angular speed.
+// Calibrate SERVO_MANUAL_DEG_PER_S_* on the real hardware (see README) — the defaults are
+// estimates. Taps made while a step is still running add to it (up to SERVO_MANUAL_MAX_STEPS).
+#define SERVO_MANUAL_STEP_DEG        5.0f
+#define SERVO_MANUAL_DEG_PER_S_RIGHT 21.0f   // measured angular speed at manual speed, right
+#define SERVO_MANUAL_DEG_PER_S_LEFT  21.0f   // ... and left (the two caps equalise it roughly)
+#define SERVO_MANUAL_MAX_STEPS       5
+// Manual steps are short, so they use a much faster ramp than tracking: with the slow tracking
+// ramp a left step (cap 110 us) would spend most of its time still accelerating.
+#define SERVO_MANUAL_RAMP_US_PER_S   3000
+// Percentage of the per-direction tracking speed caps (SERVO_MAX_DEV_*) used while stepping.
+// Lower = slower and more precise; scale DEG_PER_S accordingly if you change it.
+#define SERVO_MANUAL_SPEED_PCT       100
+
 // Ghost / runaway protection.
 // A target must be seen in this many consecutive radar frames before the turret starts to
 // move (acquisition only; once tracking there is no extra delay). 1 = react immediately.

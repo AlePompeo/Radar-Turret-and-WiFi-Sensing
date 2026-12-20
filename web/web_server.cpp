@@ -15,6 +15,14 @@ h2{margin:0 0 10px}
 #conn{display:inline-block;width:10px;height:10px;border-radius:50%;background:#f00;margin-left:8px}
 #conn.on{background:#0f0}
 #rInfo{white-space:pre-line}
+.ctl button{background:#222;color:#0f0;border:1px solid #0f0;padding:5px 10px;cursor:pointer;font-family:monospace;font-size:12px}
+.ctl button.active{background:#0f0;color:#000}
+.dim{opacity:.35;pointer-events:none}
+.pad{display:flex;justify-content:center;gap:12px;margin-top:10px}
+.pad.off{opacity:.3;pointer-events:none}
+.pad button{width:72px;height:56px;font-size:24px;background:#222;color:#0f0;border:1px solid #0f0;
+  cursor:pointer;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+.pad button:active{background:#0f0;color:#000}
 nav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
 nav button{background:#222;color:#0f0;border:1px solid #0f0;padding:6px 12px;cursor:pointer;font-family:monospace;font-size:12px}
 nav button.active{background:#0f0;color:#000}
@@ -40,12 +48,21 @@ canvas{border:1px solid #333;display:block;margin:0 auto}
 <div id="radar" class="page active">
   <canvas id="rc" width="300" height="280"></canvas>
   <div id="rInfo" style="margin-top:6px;font-size:12px">No targets</div>
-  <div style="margin-top:8px;font-size:12px">
-    Servo:
+  <div class="ctl" style="margin-top:8px;font-size:12px">
+    Control:
+    <button id="btnAuto" class="active" onclick="setCtl(0)">Auto</button>
+    <button id="btnManual" onclick="setCtl(1)">Manual</button>
+    &nbsp;<span id="servoAngle" style="color:#fff">90&deg;</span>
+  </div>
+  <div class="ctl" id="servoModes" style="margin-top:8px;font-size:12px">
+    Track:
     <button id="btnThreat" class="active" onclick="setMode(0)">Threat</button>
     <button id="btnNearest" onclick="setMode(1)">Nearest</button>
     <button id="btnAvg" onclick="setMode(2)">Average</button>
-    &nbsp;<span id="servoAngle" style="color:#fff">90&deg;</span>
+  </div>
+  <div id="pad" class="pad off">
+    <button id="btnL" title="Step left">&#9664;</button>
+    <button id="btnR" title="Step right">&#9654;</button>
   </div>
 </div>
 
@@ -82,7 +99,7 @@ canvas{border:1px solid #333;display:block;margin:0 auto}
 <script>
 const $ = id => document.getElementById(id);
 const wifiHist = new Array(60).fill(0);
-let _raw = null, _dirty = false, _active = 'radar';
+let _raw = null, _dirty = false, _active = 'radar', _manual = false;
 
 // ── Connection (auto-reconnect + status dot) ───────────────────────────────
 let ws;
@@ -149,7 +166,7 @@ function drawRadar(d) {
     ctx.fillText(Math.round(t.dist/10)+'cm', px+9, py-3);
   });
 
-  // Servo pointing line — colour by state: 0=IDLE(grey) 1=TRACKING(blue) 2=SEARCHING(orange)
+  // Servo pointing line — colour by state: 0=IDLE(grey) 1=TRACKING(blue) 2=MANUAL(orange)
   const sa = d.servo.angle, sr = (sa - 90) * Math.PI / 180;
   const sColor = d.servo.state === 1 ? '#08f' : d.servo.state === 2 ? '#f80' : '#555';
   ctx.strokeStyle = sColor; ctx.lineWidth = 2;
@@ -158,8 +175,13 @@ function drawRadar(d) {
   ctx.fillStyle = sColor; ctx.font = '9px monospace';
   ctx.fillText('S', RCX + Math.sin(sr)*268 - 4, RCY - Math.cos(sr)*268 + 4);
 
-  setText('servoAngle', sa.toFixed(1) + '° [' + (['IDLE','TRACK','SEARCH'][d.servo.state] || '?') + ']');
+  setText('servoAngle', sa.toFixed(1) + '° [' + (['IDLE','TRACK','MANUAL'][d.servo.state] || '?') + ']');
   ['btnThreat','btnNearest','btnAvg'].forEach((id,i) => setCls(id, i === d.servo.mode ? 'active' : ''));
+  _manual = d.servo.ctl === 1;
+  setCls('btnAuto',   _manual ? '' : 'active');
+  setCls('btnManual', _manual ? 'active' : '');
+  setCls('pad',        _manual ? 'pad' : 'pad off');          // arrows only usable in manual
+  setCls('servoModes', _manual ? 'ctl dim' : 'ctl');          // tracking modes only apply to auto
 
   // Text list rebuilt only when its content changed (textContent, not innerHTML).
   let info = d.radar.active + ' target(s) | nearest: ' +
@@ -207,8 +229,20 @@ function drawTelem(d) {
   setText('wPresent', d.wifi.present ? 'DETECTED' : 'Clear');
 }
 
-// ── Servo mode ────────────────────────────────────────────────────────────
+// ── Servo mode / manual control ───────────────────────────────────────────
 function setMode(m) { fetch('/servo?mode='+m); }
+function setCtl(m)  { fetch('/servo/control?mode='+m); }
+
+// Manual: each tap asks for one small step (a few degrees); the firmware stops by itself.
+function step(dir) { if (_manual) fetch('/servo/step?dir=' + dir, {cache: 'no-store'}); }
+$('btnL').addEventListener('click', () => step(-1));
+$('btnR').addEventListener('click', () => step(1));
+// Keyboard: ← → while in manual mode on the Radar page
+document.addEventListener('keydown', e => {
+  if (!_manual || _active !== 'radar' || e.repeat) return;
+  if (e.key === 'ArrowLeft')  { e.preventDefault(); step(-1); }
+  if (e.key === 'ArrowRight') { e.preventDefault(); step(1); }
+});
 
 // ── Navigation ─────────────────────────────────────────────────────────────
 function show(id, btn) {
@@ -256,6 +290,25 @@ void WebApp::begin() {
             int m = req->getParam("mode")->value().toInt();
             if (m >= 0 && m <= 2)
                 _servo->setMode(static_cast<ServoTrackMode>(m));
+        }
+        req->send(200, "text/plain", "ok");
+    });
+
+    // /servo/control?mode=0|1  — 0 = automatic (radar tracking, default), 1 = manual (arrows)
+    _server.on("/servo/control", HTTP_GET, [this](AsyncWebServerRequest* req) {
+        if (_servo && req->hasParam("mode")) {
+            int m = req->getParam("mode")->value().toInt();
+            if (m == 0 || m == 1)
+                _servo->setControl(m ? ServoControl::MANUAL : ServoControl::AUTO);
+        }
+        req->send(200, "text/plain", "ok");
+    });
+
+    // /servo/step?dir=-1|1  — manual mode: one step of SERVO_MANUAL_STEP_DEG (left / right)
+    _server.on("/servo/step", HTTP_GET, [this](AsyncWebServerRequest* req) {
+        if (_servo && req->hasParam("dir")) {
+            int d = req->getParam("dir")->value().toInt();
+            if (d == -1 || d == 1) _servo->manualStep(d);
         }
         req->send(200, "text/plain", "ok");
     });
@@ -337,13 +390,13 @@ int WebApp::buildJson(const SensorSnapshot& snap, char* buf, size_t size) const 
     j.put("],\"active\":%u,\"nearest\":%d}"
           ",\"imu\":{\"yaw\":%.1f,\"pitch\":%.1f,\"roll\":%.1f}"
           ",\"wifi\":{\"present\":%s,\"score\":%.2f,\"csi\":%.2f,\"rssi\":%.2f,\"rssi_ref\":%d}"
-          ",\"servo\":{\"angle\":%.1f,\"mode\":%u,\"state\":%u}"
+          ",\"servo\":{\"angle\":%.1f,\"mode\":%u,\"state\":%u,\"ctl\":%u}"
           ",\"alert\":\"%s\"}",
           (unsigned)snap.activeTargets, (int)snap.nearestMm,
           snap.head.yaw, snap.head.pitch, snap.head.roll,
           snap.humanPresent ? "true" : "false",
           snap.presenceScore, snap.csiScore, snap.rssiScore, (int)snap.lastRssi,
-          snap.servoAngleDeg, (unsigned)snap.servoMode, (unsigned)snap.servoState,
+          snap.servoAngleDeg, (unsigned)snap.servoMode, (unsigned)snap.servoState, (unsigned)snap.servoCtl,
           alertLabel(snap.alert));
     return j.ok ? (int)j.len : -1;
 }

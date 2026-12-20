@@ -27,6 +27,41 @@ void ServoTracker::begin() {
                   SERVO_STOP_US + (int)_stopTrim, (int)_stopTrim);
 }
 
+void ServoTracker::setControl(ServoControl c) {
+    if (c == _control) return;
+    _stepUntilMs  = 0;                       // cancel any step in progress
+    _control      = c;
+    _resetPending = true;
+    Serial.printf("[SERVO] control -> %s\n", c == ServoControl::MANUAL ? "MANUAL" : "AUTO");
+}
+
+void ServoTracker::manualStep(int dir) {
+    if (_control != ServoControl::MANUAL || dir == 0) return;
+    dir = dir > 0 ? 1 : -1;
+    const float degPerS = (dir > 0 ? SERVO_MANUAL_DEG_PER_S_RIGHT : SERVO_MANUAL_DEG_PER_S_LEFT)
+                          * (float)SERVO_MANUAL_SPEED_PCT / 100.0f;
+    const uint32_t stepMs = (uint32_t)(SERVO_MANUAL_STEP_DEG / degPerS * 1000.0f);
+    const uint32_t now    = millis();
+
+    if (_stepDir == dir && (int32_t)(_stepUntilMs - now) > 0) {      // same way, still moving: add
+        uint32_t remaining = _stepUntilMs - now;
+        uint32_t maxMs     = stepMs * SERVO_MANUAL_MAX_STEPS;
+        if (remaining < maxMs) _stepUntilMs += (remaining + stepMs > maxMs) ? (maxMs - remaining) : stepMs;
+    } else {                                                          // new / opposite: start fresh
+        _stepUntilMs = 0;
+        _stepDir     = dir;
+        _stepUntilMs = now + stepMs;
+    }
+}
+
+int ServoTracker::manualDeviation(uint32_t now) const {
+    if ((int32_t)(_stepUntilMs - now) <= 0) return 0;                 // step finished → stop
+    // +1 = swing the radar to the RIGHT: same sign tracking uses for a target on the right.
+    float sign = (SERVO_INVERT ? -1.0f : 1.0f) * (float)_stepDir;
+    int   cap  = sign < 0 ? SERVO_MAX_DEV_NEG : SERVO_MAX_DEV_POS;
+    return (int)(sign * (float)cap * (float)SERVO_MANUAL_SPEED_PCT / 100.0f);
+}
+
 void ServoTracker::setStopTrim(int us) {
     if (us == _stopTrim) return;
     _stopTrim = us;
@@ -38,8 +73,25 @@ void ServoTracker::setStopTrim(int us) {
 void ServoTracker::update(const LD2450& radar) {
     if (_sweeping) return;   // diagnostic sweep owns the output
 
-    const int stopUs = SERVO_STOP_US + _stopTrim;
     const uint32_t now = millis();
+
+    if (_resetPending) {                      // control mode changed: restart from a clean state
+        _resetPending  = false;
+        _state         = ServoState::IDLE;
+        _inDeadband    = false;
+        _targetAzimuth = 0.0f;
+        _lastTargetDev = 0;
+        _confirm       = 0;
+        _faultUntilMs  = 0;
+        _faultCount    = 0;
+        _lastSettledMs = now;
+    }
+    if (_control == ServoControl::MANUAL) {   // radar is ignored; arrows drive the turret
+        _state         = ServoState::MANUAL;
+        _targetAzimuth = 0.0f;
+        drive(manualDeviation(now), now, SERVO_MANUAL_RAMP_US_PER_S, SERVO_MANUAL_RAMP_US_PER_S);
+        return;
+    }
 
     float azimuth = selectAzimuth(radar);
     int   targetDeviation = 0;
@@ -121,6 +173,11 @@ void ServoTracker::update(const LD2450& radar) {
         // targetDeviation stays 0 → servo decelerates to stop via the slew limiter
     }
 
+    drive(targetDeviation, now);
+}
+
+void ServoTracker::drive(int targetDeviation, uint32_t now, float accel, float brake) {
+    const int stopUs = SERVO_STOP_US + _stopTrim;
     // Time-based slew limiter on OUTPUT: loop-rate independent, brakes faster than it
     // accelerates, and a direction reversal always passes through neutral.
     uint32_t dtMs = now - _lastUpdateMs;
@@ -128,8 +185,7 @@ void ServoTracker::update(const LD2450& radar) {
     if (dtMs > 50) dtMs = 50;                       // after a stall, don't jump
     float goal = (float)targetDeviation;
     if (_currentDeviation * goal < 0.0f) goal = 0.0f;
-    float rate = (fabsf(goal) < fabsf(_currentDeviation)) ? SERVO_BRAKE_US_PER_S
-                                                          : SERVO_ACCEL_US_PER_S;
+    float rate = (fabsf(goal) < fabsf(_currentDeviation)) ? brake : accel;
     float maxStep = rate * (float)dtMs * 0.001f;
     float step    = goal - _currentDeviation;
     if (step >  maxStep) step =  maxStep;
@@ -175,7 +231,7 @@ float ServoTracker::selectAzimuth(const LD2450& radar) const {
             const RadarTarget* best = nullptr;
             for (uint8_t i = 0; i < LD2450::MAX_TARGETS; i++) {
                 const RadarTarget& t = radar.target(i);
-                if (!t.valid) continue;
+                if (!t.valid || t.distance_mm() < SERVO_MIN_TRACK_DIST_MM) continue;
                 float s = threatScore(t);
                 if (s > bestScore) { bestScore = s; best = &t; }
             }
@@ -186,7 +242,7 @@ float ServoTracker::selectAzimuth(const LD2450& radar) const {
             const RadarTarget* nearest = nullptr;
             for (uint8_t i = 0; i < LD2450::MAX_TARGETS; i++) {
                 const RadarTarget& t = radar.target(i);
-                if (!t.valid) continue;
+                if (!t.valid || t.distance_mm() < SERVO_MIN_TRACK_DIST_MM) continue;
                 float d = t.distance_mm();
                 if (d < minDist) { minDist = d; nearest = &t; }
             }
@@ -197,7 +253,7 @@ float ServoTracker::selectAzimuth(const LD2450& radar) const {
             uint8_t n = 0;
             for (uint8_t i = 0; i < LD2450::MAX_TARGETS; i++) {
                 const RadarTarget& t = radar.target(i);
-                if (!t.valid) continue;
+                if (!t.valid || t.distance_mm() < SERVO_MIN_TRACK_DIST_MM) continue;
                 sumX += t.x_mm; sumY += t.y_mm; n++;
             }
             if (n == 0) return NAN;
