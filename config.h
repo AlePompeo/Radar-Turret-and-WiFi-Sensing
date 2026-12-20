@@ -93,7 +93,7 @@
 // SM-S430R continuous rotation servo tracker
 #define SERVO_PIN          33      // GPIO for servo signal
 #define SERVO_STOP_US      1500   // nominal neutral pulse (servo stops)
-#define SERVO_STOP_TRIM    0      // ±us offset to calibrate this servo's true neutral
+#define SERVO_STOP_TRIM    4      // ±us offset to calibrate this servo's true neutral
                                   // if servo drifts CW at rest → increase (e.g. +20)
                                   // if servo drifts CCW at rest → decrease (e.g. -20)
 #define SERVO_MIN_US       1000   // full speed direction A
