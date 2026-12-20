@@ -30,6 +30,9 @@
 // 1 = every 5 s print worst-case loop time / loop gap, stack headroom and heap.
 // Use it to measure on the real board before and after tuning.
 #define DEBUG_PERF_LOG   0
+// 1 = print every radar frame that has targets (and the servo state) to Serial, to catch
+// ghost targets in the act. Runs in the web task, never in the control loop.
+#define DEBUG_RADAR_TRACE 0
 
 // WiFi soft-AP
 #define WIFI_SSID        "Sensing"
@@ -38,6 +41,19 @@
 // Radar watchdog: if no valid frame arrives for this long, all targets are
 // invalidated (stops buzzer/servo acting on stale data after a cable fault).
 #define RADAR_TIMEOUT_MS   500
+
+// Radar-fixed ghost rejection (needs the radar to ride on the turret). A real stationary
+// object changes position in the radar frame while the turret turns; an echo from the
+// turret/chassis itself does not. A near-static target that stays within RADAR_CLUTTER_MATCH_MM
+// of the same radar-frame spot for RADAR_CLUTTER_LEARN_MS of *turret rotation* is learned as
+// clutter and masked within RADAR_CLUTTER_MASK_MM. Entries expire if never seen again.
+#define RADAR_CLUTTER_LEARN      1
+#define RADAR_CLUTTER_LEARN_MS   3000
+#define RADAR_CLUTTER_MATCH_MM   200
+#define RADAR_CLUTTER_MASK_MM    400
+#define RADAR_CLUTTER_MAX        4
+#define RADAR_CLUTTER_MAX_SPEED  16        // cm/s: faster targets are never learned
+#define RADAR_CLUTTER_EXPIRE_MS  600000
 
 // Minimum valid target distance — filters near-field ghost echoes after fast departures (mm)
 #define RADAR_MIN_DIST_MM  700
@@ -79,6 +95,19 @@
 // long before decelerating. The LD2450 often drops single frames (~100 ms each);
 // without this the turret stutters on every missed frame.
 #define SERVO_HOLD_MS          250
+// Ghost / runaway protection.
+// A target must be seen in this many consecutive radar frames before the turret starts to
+// move (acquisition only; once tracking there is no extra delay). 1 = react immediately.
+#define SERVO_CONFIRM_FRAMES   2
+// The radar rides on the turret, so a "target" that follows the radar (chassis/cable echo, or
+// the whole room appearing to move while the turret turns) can never be centred and the turret
+// would spin forever. If the turret has not settled inside the deadband for this long, it is
+// stopped and radar targets are ignored for SERVO_COOLDOWN_MS, then tracking resumes. If it
+// happens again before the turret ever settles, the pause doubles (up to SERVO_COOLDOWN_MAX_MS).
+#define SERVO_RUNAWAY_MS       5000
+#define SERVO_COOLDOWN_MS      3000
+#define SERVO_COOLDOWN_MAX_MS  30000
+
 // Azimuth low-pass applied once per radar frame (1.0 = off). Radar jitter is ~1-2°,
 // well inside the deadband, so filtering mostly adds lag (~67 ms at 0.6, 10 frames/s).
 #define SERVO_AZ_ALPHA         1.0f

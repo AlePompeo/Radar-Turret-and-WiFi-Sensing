@@ -27,6 +27,9 @@ public:
     ServoTrackMode  mode()            const { return _mode; }
     ServoState      state()           const { return _state; }
     bool            sweeping()        const { return _sweeping; }
+    // True while the output is far enough from neutral that the turret actually rotates.
+    bool            turning()         const { return fabsf(_currentDeviation) > 15.0f; }
+    bool            inCooldown()      const { return _faultUntilMs && (int32_t)(millis() - _faultUntilMs) < 0; }
     void            setMode(ServoTrackMode m) { _mode = m; }
     void            setStopTrim(int us);   // persisted in NVS
 
@@ -43,6 +46,12 @@ private:
     uint32_t       _lastSeq           = 0;
     volatile int   _stopTrim          = SERVO_STOP_TRIM;
     volatile bool  _sweeping          = false;
+    // ghost / runaway protection
+    uint8_t        _confirm           = 0;      // consecutive frames with a target (acquisition)
+    uint32_t       _confirmSeq        = 0;
+    uint32_t       _lastSettledMs     = 0;      // last time the turret was idle or inside the deadband
+    uint32_t       _faultUntilMs      = 0;      // radar ignored until then (runaway cooldown)
+    uint8_t        _faultCount        = 0;      // consecutive runaways without settling
 
     // Returns the radar azimuth to track, or NaN if no valid target.
     float selectAzimuth(const LD2450& radar) const;
