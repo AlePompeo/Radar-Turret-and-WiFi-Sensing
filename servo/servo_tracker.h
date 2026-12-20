@@ -12,7 +12,12 @@ enum class ServoTrackMode : uint8_t {
 enum class ServoState : uint8_t {
     IDLE,       // no target, or hold time expired
     TRACKING,   // target visible (or held through a dropped frame)
-    SEARCHING   // reserved — not implemented, kept for web UI compatibility
+    MANUAL      // driven by the dashboard arrows
+};
+
+enum class ServoControl : uint8_t {
+    AUTO   = 0,   // follows radar targets (default at every boot)
+    MANUAL = 1    // radar ignored, dashboard arrows drive the turret
 };
 
 class ServoTracker {
@@ -31,6 +36,11 @@ public:
     bool            turning()         const { return fabsf(_currentDeviation) > 15.0f; }
     bool            inCooldown()      const { return _faultUntilMs && (int32_t)(millis() - _faultUntilMs) < 0; }
     void            setMode(ServoTrackMode m) { _mode = m; }
+    ServoControl    control()         const { return _control; }
+    void            setControl(ServoControl c);        // AUTO or MANUAL
+    // One tap: turn SERVO_MANUAL_STEP_DEG to the left (-1) or right (+1), then stop.
+    // Open loop (timed). Repeated taps while moving accumulate. Ignored in AUTO.
+    void            manualStep(int dir);
     void            setStopTrim(int us);   // persisted in NVS
 
 private:
@@ -46,12 +56,21 @@ private:
     uint32_t       _lastSeq           = 0;
     volatile int   _stopTrim          = SERVO_STOP_TRIM;
     volatile bool  _sweeping          = false;
+    volatile ServoControl _control    = ServoControl::AUTO;
+    volatile bool  _resetPending      = false;  // set by setControl(), applied inside update()
+    volatile int   _stepDir           = 0;
+    volatile uint32_t _stepUntilMs    = 0;      // step pulse ends at this time
     // ghost / runaway protection
     uint8_t        _confirm           = 0;      // consecutive frames with a target (acquisition)
     uint32_t       _confirmSeq        = 0;
     uint32_t       _lastSettledMs     = 0;      // last time the turret was idle or inside the deadband
     uint32_t       _faultUntilMs      = 0;      // radar ignored until then (runaway cooldown)
     uint8_t        _faultCount        = 0;      // consecutive runaways without settling
+
+    // slew limiter + PWM output (accel/brake in us per second)
+    void drive(int targetDeviation, uint32_t now,
+               float accel = SERVO_ACCEL_US_PER_S, float brake = SERVO_BRAKE_US_PER_S);
+    int  manualDeviation(uint32_t now) const;
 
     // Returns the radar azimuth to track, or NaN if no valid target.
     float selectAzimuth(const LD2450& radar) const;

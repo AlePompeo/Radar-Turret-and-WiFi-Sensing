@@ -88,6 +88,7 @@ static void taskIO(void*) {
         gSnap.servoAngleDeg  = servoTracker.displayAngleDeg();
         gSnap.servoMode      = servoTracker.mode();
         gSnap.servoState     = servoTracker.state();
+        gSnap.servoCtl       = servoTracker.control();
         head                 = gSnap.head;          // written by taskImu
         wifiPresent          = gSnap.humanPresent;  // written by taskSense
         xSemaphoreGive(gMutex);

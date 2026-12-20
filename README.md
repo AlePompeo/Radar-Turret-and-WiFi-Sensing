@@ -227,7 +227,7 @@ A single-page application served from flash (no SD card). Connects via WebSocket
 - Range rings at 1 m, 2 m, 3 m, 4 m with labels
 - Azimuth guide lines at ±30° and ±60°
 - Coloured target dots (red/yellow/green by distance) with distance labels in cm
-- Servo pointing line colour-coded by state: grey (IDLE), blue (TRACKING); orange (SEARCHING) is reserved and not implemented
+- Servo pointing line colour-coded by state: grey (IDLE), blue (TRACKING); orange (MANUAL) while the arrows are in control
 - Per-target readout: distance, angle, speed with approach/recede arrow
 - Servo tracking mode selector buttons
 
@@ -322,7 +322,7 @@ Push-only (server → client), JSON, every 150 ms:
 }
 ```
 
-Units: distances in mm, angles in degrees, speed in cm/s (negative = approaching). `servo.angle` is 0–180° with 90° = centre. `servo.mode`: 0 = HIGHEST_THREAT, 1 = NEAREST, 2 = AVERAGE. `servo.state`: 0 = IDLE, 1 = TRACKING, 2 = SEARCHING.
+Units: distances in mm, angles in degrees, speed in cm/s (negative = approaching). `servo.angle` is 0–180° with 90° = centre. `servo.mode`: 0 = HIGHEST_THREAT, 1 = NEAREST, 2 = AVERAGE. `servo.state`: 0 = IDLE, 1 = TRACKING, 2 = MANUAL. `servo.ctl`: 0 = AUTO (radar tracking, default at every boot), 1 = MANUAL (dashboard arrows).
 
 ### REST endpoints
 
@@ -402,6 +402,11 @@ All parameters are in `config.h`. No recompilation required for trim and mode �
 | `SERVO_RUNAWAY_MS` | 5000 | Tracking without ever centring for this long → turret stopped, radar ignored `SERVO_COOLDOWN_MS` (3 s, doubling up to 30 s) |
 | `RADAR_CLUTTER_LEARN` | 1 | Learn echoes that stay at the same radar-frame spot while the turret rotates (chassis/cable ghosts) and mask them |
 | `RADAR_CLUTTER_LEARN_MS` / `_MATCH_MM` / `_MASK_MM` | 3000 / 200 / 400 | Learning time, position tolerance, mask radius |
+| `SERVO_MIN_TRACK_DIST_MM` | 1200 | The servo ignores targets closer than this (near-field echoes of a body behind/beside the radar). Buzzer, LEDs and dashboard still show them |
+| `SERVO_MANUAL_STEP_DEG` | 5 | Size of one manual step (◄ / ► on the Radar page, Manual mode) |
+| `SERVO_MANUAL_DEG_PER_S_RIGHT` / `_LEFT` | 21 / 21 | Measured turret speed per direction; a step is a timed pulse (no position sensor) |
+| `SERVO_MANUAL_MAX_STEPS` | 5 | Taps made while a step is running accumulate up to this many steps |
+| `SERVO_MANUAL_RAMP_US_PER_S` | 3000 | Fast ramp used for manual steps (the tracking ramp would distort short pulses) |
 | `DEBUG_RADAR_TRACE` | 0 | 1 = print every radar frame with targets plus servo state (for catching ghosts) |
 | `DEBUG_PERF_LOG` | 0 | 1 = print loop timing, stack and heap every 5 s |
 | `SERVO_MAX_DEV_POS` | 110 µs | Speed cap, slow direction |
@@ -424,3 +429,14 @@ GNU Affero General Public License v3.0, see [`LICENSE`](LICENSE).
 ---
 
 *Keywords: ESP32, mmWave radar, LD2450, WiFi CSI, channel state information, presence detection, through-wall sensing, sensor fusion, servo turret, FreeRTOS, PlatformIO, embedded, C++.*
+
+## Manual control & calibration
+
+On the **Radar** page choose **Auto** (default) or **Manual**. In Manual mode the radar is ignored and
+**◄ / ►** (or the arrow keys) turn the turret by one step of `SERVO_MANUAL_STEP_DEG` and stop by themselves;
+the tracking-mode buttons are greyed out. Switching back to Auto cancels any step in progress.
+
+The turret is a continuous-rotation servo **without a position sensor**, so a step is a timed pulse
+(`time = angle / angular speed`) and the angle is only as accurate as `SERVO_MANUAL_DEG_PER_S_*`.
+To calibrate: switch to Manual, tap ► ten times in a row (or until the cap), measure the real rotation
+(e.g. against a protractor), and set `DEG_PER_S_RIGHT = 21 × (expected angle / measured angle)`; repeat for ◄.
