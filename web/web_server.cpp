@@ -64,6 +64,12 @@ canvas{border:1px solid #333;display:block;margin:0 auto}
     <button id="btnL" title="Step left">&#9664;</button>
     <button id="btnR" title="Step right">&#9654;</button>
   </div>
+  <div class="ctl" id="trimRow">Trim:
+    <button onclick="trim(-2)">&minus;</button>
+    <span class="val" id="trimVal">0</span> &micro;s
+    <button onclick="trim(2)">+</button>
+    <span style="color:#888">(if the servo creeps when stopped)</span>
+  </div>
 </div>
 
 <!-- PRESENCE -->
@@ -175,6 +181,7 @@ function drawRadar(d) {
   ctx.fillStyle = sColor; ctx.font = '9px monospace';
   ctx.fillText('S', RCX + Math.sin(sr)*268 - 4, RCY - Math.cos(sr)*268 + 4);
 
+  setText('trimVal', (d.servo.trim > 0 ? '+' : '') + d.servo.trim);
   setText('servoAngle', sa.toFixed(1) + '° [' + (['IDLE','TRACK','MANUAL'][d.servo.state] || '?') + ']');
   ['btnThreat','btnNearest','btnAvg'].forEach((id,i) => setCls(id, i === d.servo.mode ? 'active' : ''));
   _manual = d.servo.ctl === 1;
@@ -231,6 +238,7 @@ function drawTelem(d) {
 
 // ── Servo mode / manual control ───────────────────────────────────────────
 function setMode(m) { fetch('/servo?mode='+m); }
+function trim(d) { fetch('/servo/trim?d=' + d, {cache: 'no-store'}); }
 function setCtl(m)  {
   _manual = (m === 1);                                    // react immediately, the next frame confirms
   setCls('btnAuto',   _manual ? '' : 'active');
@@ -312,8 +320,9 @@ void WebApp::begin() {
 
     // /servo/trim?us=±N — adjust neutral pulse to stop servo drift (e.g. ?us=20)
     _server.on("/servo/trim", HTTP_GET, [this](AsyncWebServerRequest* req) {
-        if (_servo && req->hasParam("us")) {
-            int trim = req->getParam("us")->value().toInt();
+        if (_servo && (req->hasParam("us") || req->hasParam("d"))) {
+            int trim = req->hasParam("us") ? req->getParam("us")->value().toInt()
+                                           : _servo->stopTrim() + req->getParam("d")->value().toInt();
             trim = constrain(trim, -100, 100);
             _servo->setStopTrim(trim);
             Serial.printf("[SERVO] trim set to %+d us (neutral = %d)\n",
@@ -399,13 +408,13 @@ int WebApp::buildJson(const SensorSnapshot& snap, char* buf, size_t size) const 
     j.put("],\"active\":%u,\"nearest\":%d}"
           ",\"imu\":{\"yaw\":%.1f,\"pitch\":%.1f,\"roll\":%.1f}"
           ",\"wifi\":{\"present\":%s,\"score\":%.2f,\"csi\":%.2f,\"rssi\":%.2f,\"rssi_ref\":%d}"
-          ",\"servo\":{\"angle\":%.1f,\"mode\":%u,\"state\":%u,\"ctl\":%u}"
+          ",\"servo\":{\"angle\":%.1f,\"mode\":%u,\"state\":%u,\"ctl\":%u,\"trim\":%d}"
           ",\"alert\":\"%s\"}",
           (unsigned)snap.activeTargets, (int)snap.nearestMm,
           snap.head.yaw, snap.head.pitch, snap.head.roll,
           snap.humanPresent ? "true" : "false",
           snap.presenceScore, snap.csiScore, snap.rssiScore, (int)snap.lastRssi,
-          snap.servoAngleDeg, (unsigned)snap.servoMode, (unsigned)snap.servoState, (unsigned)snap.servoCtl,
+          snap.servoAngleDeg, (unsigned)snap.servoMode, (unsigned)snap.servoState, (unsigned)snap.servoCtl, _servo ? _servo->stopTrim() : 0,
           alertLabel(snap.alert));
     return j.ok ? (int)j.len : -1;
 }
