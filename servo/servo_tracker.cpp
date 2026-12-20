@@ -44,6 +44,29 @@ void ServoTracker::update(const LD2450& radar) {
     float azimuth = selectAzimuth(radar);
     int   targetDeviation = 0;
 
+    // ── Runaway cooldown: turret was stopped because it never settled ──
+    if (_faultUntilMs) {
+        if ((int32_t)(now - _faultUntilMs) < 0) {
+            azimuth = NAN;                       // ignore radar while cooling down
+            _confirm = 0;
+        } else {
+            _faultUntilMs  = 0;
+            _lastSettledMs = now;
+            Serial.println("[SERVO] cooldown over, tracking resumed");
+        }
+    }
+
+    // ── Acquisition confirmation: reject one-frame ghosts ──
+    bool seen = !isnan(azimuth);
+    if (!seen) {
+        _confirm = 0;
+    } else if (radar.frameSeq() != _confirmSeq) {
+        _confirmSeq = radar.frameSeq();
+        if (_confirm < 255) _confirm++;
+    }
+    if (seen && _state != ServoState::TRACKING && _confirm < SERVO_CONFIRM_FRAMES)
+        azimuth = NAN;                           // not confirmed yet: keep still
+
     if (!isnan(azimuth)) {
         // Low-pass once per radar frame (not per 10 ms call), restart on acquisition.
         if (_state != ServoState::TRACKING) {
@@ -68,6 +91,23 @@ void ServoTracker::update(const LD2450& radar) {
         }
         _lastTargetDev = targetDeviation;
 
+        // Runaway guard: tracking but never reaching the deadband for too long.
+        if (_inDeadband) { _lastSettledMs = now; _faultCount = 0; }   // genuinely centred
+        else if (now - _lastSettledMs > SERVO_RUNAWAY_MS) {
+            uint32_t pause = SERVO_COOLDOWN_MS;
+            for (uint8_t i = 0; i < _faultCount && pause < SERVO_COOLDOWN_MAX_MS; i++) pause *= 2;
+            if (pause > SERVO_COOLDOWN_MAX_MS) pause = SERVO_COOLDOWN_MAX_MS;
+            if (_faultCount < 250) _faultCount++;
+            Serial.printf("[SERVO] runaway guard: no settle for %u ms (az %.1f deg) -> stop %u ms\n",
+                          (unsigned)(now - _lastSettledMs), _targetAzimuth, (unsigned)pause);
+            _faultUntilMs  = now + pause;
+            _state         = ServoState::IDLE;
+            _inDeadband    = false;
+            _targetAzimuth = 0.0f;
+            _lastTargetDev = 0;
+            targetDeviation = 0;
+        }
+
     } else if (_state == ServoState::TRACKING && (now - _lastTargetMs) < SERVO_HOLD_MS) {
         // Bridge dropped radar frames: keep the last command instead of stopping.
         targetDeviation = _lastTargetDev;
@@ -77,6 +117,7 @@ void ServoTracker::update(const LD2450& radar) {
         _inDeadband    = false;
         _targetAzimuth = 0.0f;
         _lastTargetDev = 0;
+        _lastSettledMs = now;                    // idle counts as settled
         // targetDeviation stays 0 → servo decelerates to stop via the slew limiter
     }
 

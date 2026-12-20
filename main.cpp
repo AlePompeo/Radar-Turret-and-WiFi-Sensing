@@ -63,6 +63,7 @@ static void taskIO(void*) {
         prevStart = t0;
 #endif
         // Radar read + servo update first — no blocking code in between
+        radar.setTurning(servoTracker.turning());
         bool radarChanged = radar.update();   // new frame, or watchdog cleared stale targets
 #if DEBUG_PERF_LOG
         uint32_t t1 = micros();
@@ -171,6 +172,20 @@ static void taskWeb(void*) {
         xSemaphoreGive(gMutex);
 
         webApp.pushUpdate(snap);
+
+#if DEBUG_RADAR_TRACE
+        if (snap.activeTargets || snap.servoState != ServoState::IDLE) {
+            Serial.printf("[TRACE] %lu act=%u near=%dmm servo=%u az=%.1f",
+                          (unsigned long)millis(), (unsigned)snap.activeTargets,
+                          (int)snap.nearestMm, (unsigned)snap.servoState, snap.servoAngleDeg - 90.0f);
+            for (uint8_t i = 0; i < LD2450::MAX_TARGETS; i++)
+                if (snap.targets[i].valid)
+                    Serial.printf(" | T%u x=%d y=%d v=%d ang=%.0f", i, snap.targets[i].x_mm,
+                                  snap.targets[i].y_mm, snap.targets[i].speed_cms,
+                                  snap.targets[i].cachedAngle);
+            Serial.println();
+        }
+#endif
 
 #if DEBUG_PERF_LOG
         if (millis() - lastLog > 5000) {

@@ -398,6 +398,11 @@ All parameters are in `config.h`. No recompilation required for trim and mode �
 | `IO_LOOP_MS` | 5 | Radar poll / servo loop period |
 | `IMU_PERIOD_MS` | 20 | BNO055 read period (own task) |
 | `WEB_MIN_PUSH_MS` | 40 | Minimum interval between dashboard pushes (pushes are event-driven) |
+| `SERVO_CONFIRM_FRAMES` | 2 | Consecutive radar frames needed before the turret starts moving (rejects 1-frame ghosts; 1 = off) |
+| `SERVO_RUNAWAY_MS` | 5000 | Tracking without ever centring for this long → turret stopped, radar ignored `SERVO_COOLDOWN_MS` (3 s, doubling up to 30 s) |
+| `RADAR_CLUTTER_LEARN` | 1 | Learn echoes that stay at the same radar-frame spot while the turret rotates (chassis/cable ghosts) and mask them |
+| `RADAR_CLUTTER_LEARN_MS` / `_MATCH_MM` / `_MASK_MM` | 3000 / 200 / 400 | Learning time, position tolerance, mask radius |
+| `DEBUG_RADAR_TRACE` | 0 | 1 = print every radar frame with targets plus servo state (for catching ghosts) |
 | `DEBUG_PERF_LOG` | 0 | 1 = print loop timing, stack and heap every 5 s |
 | `SERVO_MAX_DEV_POS` | 110 µs | Speed cap, slow direction |
 | `SERVO_MAX_DEV_NEG` | 30 µs | Speed cap, fast direction (tune to match physical speeds) |

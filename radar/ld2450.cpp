@@ -163,6 +163,70 @@ void LD2450::parseFrame() {
 
         _targets[i] = {xc, yc, spd, res, valid, dist, angle};
     }
+#if RADAR_CLUTTER_LEARN
+    processClutter(millis());
+#endif
+}
+
+uint8_t LD2450::clutterCount() const {
+    uint8_t n = 0;
+    for (const auto& c : _clutter) if (c.used) n++;
+    return n;
+}
+
+static inline int32_t dist2(int16_t ax, int16_t ay, int16_t bx, int16_t by) {
+    int32_t dx = (int32_t)ax - bx, dy = (int32_t)ay - by;
+    return dx * dx + dy * dy;
+}
+
+// Learns echoes that stay put in the RADAR frame while the turret rotates, and masks them.
+void LD2450::processClutter(uint32_t now) {
+    uint32_t dt = now - _lastFrameClutterMs;
+    _lastFrameClutterMs = now;
+    if (dt > 250) dt = 250;                                   // after a gap, don't over-credit
+
+    const int32_t match2 = (int32_t)RADAR_CLUTTER_MATCH_MM * RADAR_CLUTTER_MATCH_MM;
+    const int32_t mask2  = (int32_t)RADAR_CLUTTER_MASK_MM  * RADAR_CLUTTER_MASK_MM;
+
+    for (auto& c : _clutter)                                  // forget clutter that vanished
+        if (c.used && now - c.lastMs > RADAR_CLUTTER_EXPIRE_MS) c.used = false;
+    for (auto& c : _cand)                                     // drop stale candidates
+        if (c.used && now - c.lastMs > 1500) c.used = false;
+
+    for (uint8_t i = 0; i < MAX_TARGETS; i++) {
+        RadarTarget& t = _targets[i];
+        if (!t.valid) continue;
+
+        bool masked = false;
+        for (auto& c : _clutter)
+            if (c.used && dist2(t.x_mm, t.y_mm, c.x, c.y) <= mask2) { c.lastMs = now; masked = true; }
+        if (masked) { t.valid = false; continue; }
+
+        if (abs((int)t.speed_cms) > RADAR_CLUTTER_MAX_SPEED) continue;   // moving: not clutter
+
+        Spot* m = nullptr;
+        for (auto& c : _cand)
+            if (c.used && dist2(t.x_mm, t.y_mm, c.x, c.y) <= match2) { m = &c; break; }
+
+        if (!m) {                                             // new candidate (reuse oldest slot)
+            Spot* slot = &_cand[0];
+            for (auto& c : _cand) { if (!c.used) { slot = &c; break; } if (c.lastMs < slot->lastMs) slot = &c; }
+            *slot = {t.x_mm, t.y_mm, now, now, 0, true};      // anchor stays fixed: drift ⇒ real object
+            continue;
+        }
+        m->lastMs = now;
+        if (_turning) m->turnMs += dt;
+        if (m->turnMs >= RADAR_CLUTTER_LEARN_MS) {
+            Spot* slot = &_clutter[0];
+            for (auto& c : _clutter) { if (!c.used) { slot = &c; break; } if (c.lastMs < slot->lastMs) slot = &c; }
+            *slot = {m->x, m->y, now, now, 0, true};
+            m->used = false;
+            t.valid = false;
+            Serial.printf("[RADAR] radar-fixed ghost learned at x=%d y=%d (%.0f mm) -> masked (%u entries)\n",
+                          slot->x, slot->y, sqrtf((float)slot->x*slot->x + (float)slot->y*slot->y),
+                          (unsigned)clutterCount());
+        }
+    }
 }
 
 uint8_t LD2450::activeTargets() const {

@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include "../config.h"
 
 struct RadarTarget {
     int16_t  x_mm;        // negative = left, positive = right
@@ -26,6 +27,10 @@ public:
     // parsed, or the watchdog invalidated stale targets.
     bool update();
 
+    // Tell the driver whether the turret is currently rotating (enables clutter learning).
+    void setTurning(bool t) { _turning = t; }
+    uint8_t clutterCount() const;
+
     const RadarTarget& target(uint8_t i) const { return _targets[i]; }
     uint8_t  activeTargets() const;
     float    nearestDistance() const;          // 0 if no valid targets
@@ -42,6 +47,13 @@ private:
     uint32_t        _frameSeq    = 0;
     uint32_t        _rxBytes     = 0;
     bool            _hasFrame    = false;
+
+    struct Spot { int16_t x, y; uint32_t firstMs, lastMs, turnMs; bool used; };
+    Spot    _cand[6]{};                       // candidate radar-frame-fixed echoes
+    Spot    _clutter[RADAR_CLUTTER_MAX]{};    // learned, masked
+    bool    _turning       = false;
+    uint32_t _lastFrameClutterMs = 0;
+    void processClutter(uint32_t now);
 
     void parseFrame();
     bool configure();
