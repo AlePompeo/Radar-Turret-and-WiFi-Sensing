@@ -18,4 +18,5 @@ struct SensorSnapshot {
     float           servoAngleDeg;
     ServoTrackMode  servoMode;
     ServoState      servoState;
+    ServoControl    servoCtl;
 };

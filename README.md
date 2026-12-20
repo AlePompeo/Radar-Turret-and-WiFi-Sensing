@@ -2,7 +2,7 @@
 
 ![ESP32](https://img.shields.io/badge/ESP32-Arduino-E7352C?logo=espressif&logoColor=white) ![C++](https://img.shields.io/badge/C%2B%2B-PlatformIO-00599C?logo=cplusplus&logoColor=white) ![Radar](https://img.shields.io/badge/Radar-LD2450%2024%20GHz-8a2be2) ![WiFi CSI](https://img.shields.io/badge/Sensing-WiFi%20CSI-1f6feb) ![License](https://img.shields.io/badge/License-AGPL--3.0-red)
 
-ESP32 platform for human presence detection in defence scenarios. Fuses a 24 GHz mmWave radar with WiFi Channel State Information (CSI) sensing to detect targets both in line-of-sight and through walls. A continuous-rotation servo turret auto-tracks the highest-threat target, a dual WS2812 LED strip provides a heads-up display and a passive buzzer gives audible range alerts. All sensor data streams in real time to a mobile-friendly web dashboard over WiFi.
+ESP32 platform for human presence detection in defence scenarios. Fuses a 24 GHz mmWave radar with WiFi Channel State Information (CSI) sensing to detect targets both in line-of-sight and through walls. A continuous-rotation servo turret auto-tracks the targets (default: centre of everyone between 1.2 m and 3 m), a dual WS2812 LED strip provides a heads-up display and a passive buzzer gives audible range alerts. All sensor data streams in real time to a mobile-friendly web dashboard over WiFi.
 
 ---
 
@@ -201,19 +201,19 @@ An SM-S430R continuous-rotation servo sweeps to keep the selected radar target c
 
 | Mode | Behaviour |
 |------|-----------|
-| `HIGHEST_THREAT` | Tracks the target with the highest threat score (default) |
+| `HIGHEST_THREAT` | Tracks the target with the highest threat score |
 | `NEAREST` | Tracks the closest valid target |
-| `AVERAGE` | Points toward the centroid of all valid targets |
+| `AVERAGE` | Points toward the centroid of all valid targets (default) |
 
 **Control loop** (runs every 10 ms in `taskIO`):
 
 1. Compute target azimuth via the selected mode.
 2. Apply **hysteresis deadband**: enter stop zone at ±8°, resume only when error exceeds ±14°. Prevents oscillation around centre.
 3. Compute deviation: `deviation_us = KP × azimuth_deg` (KP = 4.0), constrained to asymmetric speed caps (`SERVO_MAX_DEV_POS` / `SERVO_MAX_DEV_NEG`) to compensate for the servo's physical CW/CCW speed difference.
-4. Apply **slew rate limiter**: output pulse width can change by at most `SERVO_SLEW_US_PER_CALL` (5 µs) per call → smooth acceleration, no sudden direction flips.
+4. Apply a **time-based slew limiter**: speed builds up at most `SERVO_ACCEL_US_PER_S` (500 µs/s) and is released at `SERVO_BRAKE_US_PER_S` (1500 µs/s); reversals pass through neutral → smooth acceleration, quick stop when centred, no sudden direction flips.
 5. Write `SERVO_STOP_US + SERVO_STOP_TRIM + currentDeviation` to the servo.
 
-When no target is visible for `SERVO_IDLE_MS` (20 ms), the servo decelerates to stop via the slew limiter. `SERVO_STOP_TRIM` is a runtime-adjustable ±µs offset to calibrate the true neutral of the specific servo unit.
+When a target disappears the servo keeps its last command for `SERVO_HOLD_MS` (bridges dropped radar frames), then decelerates to stop via the slew limiter. The azimuth is low-pass filtered once per radar frame (`SERVO_AZ_ALPHA`). `SERVO_STOP_TRIM` is a runtime-adjustable ±µs offset (set via `/servo/trim?us=N`, saved in NVS and restored at boot) to calibrate the true neutral of the specific servo unit.
 
 ---
 
@@ -227,7 +227,7 @@ A single-page application served from flash (no SD card). Connects via WebSocket
 - Range rings at 1 m, 2 m, 3 m, 4 m with labels
 - Azimuth guide lines at ±30° and ±60°
 - Coloured target dots (red/yellow/green by distance) with distance labels in cm
-- Servo pointing line colour-coded by state: grey (IDLE), blue (TRACKING), orange (SEARCHING)
+- Servo pointing line colour-coded by state: grey (IDLE), blue (TRACKING); orange (MANUAL) while the arrows are in control
 - Per-target readout: distance, angle, speed with approach/recede arrow
 - Servo tracking mode selector buttons
 
@@ -244,6 +244,19 @@ A single-page application served from flash (no SD card). Connects via WebSocket
 - WiFi presence boolean
 
 ---
+
+
+### Screenshots
+
+Rendered from the real dashboard page (`web/web_server.cpp`) with simulated sensor data.
+
+| Radar — Auto | Radar — Manual (◄ ► steps) |
+|---|---|
+| ![Radar auto](docs/screenshots/dashboard-radar-auto.png) | ![Radar manual](docs/screenshots/dashboard-radar-manual.png) |
+
+| Presence (WiFi CSI) | Telemetry |
+|---|---|
+| ![Presence](docs/screenshots/dashboard-presence.png) | ![Telemetry](docs/screenshots/dashboard-telemetry.png) |
 
 ## FreeRTOS task model
 
@@ -322,7 +335,7 @@ Push-only (server → client), JSON, every 150 ms:
 }
 ```
 
-Units: distances in mm, angles in degrees, speed in cm/s (negative = approaching). `servo.angle` is 0–180° with 90° = centre. `servo.mode`: 0 = HIGHEST_THREAT, 1 = NEAREST, 2 = AVERAGE. `servo.state`: 0 = IDLE, 1 = TRACKING, 2 = SEARCHING.
+Units: distances in mm, angles in degrees, speed in cm/s (negative = approaching). `servo.angle` is 0–180° with 90° = centre. `servo.mode`: 0 = HIGHEST_THREAT, 1 = NEAREST, 2 = AVERAGE. `servo.state`: 0 = IDLE, 1 = TRACKING, 2 = MANUAL. `servo.ctl`: 0 = AUTO (radar tracking, default at every boot), 1 = MANUAL (dashboard arrows).
 
 ### REST endpoints
 
@@ -389,14 +402,32 @@ All parameters are in `config.h`. No recompilation required for trim and mode �
 | `SERVO_KP` | 4.0 | P-controller gain (µs per degree of azimuth error) |
 | `SERVO_DEADBAND_DEG` | 8.0 | Stop rotating within ±8° of centre |
 | `SERVO_REACTIVATE_DEG` | 14.0 | Resume rotating when error exceeds ±14° (hysteresis) |
-| `SERVO_IDLE_MS` | 20 | ms with no targets before stopping |
+| `SERVO_HOLD_MS` | 250 | ms the last command is held after the target disappears |
+| `SERVO_AZ_ALPHA` | 0.6 | Per-frame azimuth low-pass (1.0 = off) |
+| `RADAR_TIMEOUT_MS` | 500 | No radar frame for this long → targets invalidated |
 | `SERVO_INVERT` | true | Invert rotation direction |
-| `SERVO_SLEW_US_PER_CALL` | 5 | Max pulse width change per 10 ms call (smooth acceleration) |
+| `SERVO_ACCEL_US_PER_S` | 500 | Max rate at which servo speed builds up (µs/s) |
+| `SERVO_BRAKE_US_PER_S` | 1500 | Max rate at which servo speed is released (µs/s) |
+| `IO_LOOP_MS` | 5 | Radar poll / servo loop period |
+| `IMU_PERIOD_MS` | 20 | BNO055 read period (own task) |
+| `WEB_MIN_PUSH_MS` | 40 | Minimum interval between dashboard pushes (pushes are event-driven) |
+| `SERVO_CONFIRM_FRAMES` | 2 | Consecutive radar frames needed before the turret starts moving (rejects 1-frame ghosts; 1 = off) |
+| `SERVO_RUNAWAY_MS` | 5000 | Tracking without ever centring for this long → turret stopped, radar ignored `SERVO_COOLDOWN_MS` (3 s, doubling up to 30 s) |
+| `RADAR_CLUTTER_LEARN` | 1 | Learn echoes that stay at the same radar-frame spot while the turret rotates (chassis/cable ghosts) and mask them |
+| `RADAR_CLUTTER_LEARN_MS` / `_MATCH_MM` / `_MASK_MM` | 3000 / 200 / 400 | Learning time, position tolerance, mask radius |
+| `SERVO_MIN_TRACK_DIST_MM` | 1200 | The servo ignores targets closer than this (near-field echoes of a body behind/beside the radar). Buzzer, LEDs and dashboard still show them |
+| `SERVO_LOCK_AZ_DEG` / `_DIST_MM` / `_BONUS` | 15 / 600 / 1.7 | Multi-target: keep following the same person; another target must score `BONUS`× higher to take over (stops flip-flopping between similar people) |
+| `RADAR_CLUTTER_MIN_ROT_DEG` | 150 | Estimated net turret rotation required before an echo is learned automatically (a followed walker also looks "fixed" in the radar frame) |
+| `RADAR_CLUTTER_RELEASE_SPEED` | 40 | A masked spot is released when a target there moves faster than this (cm/s) |
+| `SERVO_GHOST_STAY_MM` | 150 | Runaway guard learns the unsettled target as a ghost only if it stayed within this of where the chase began |
+| `SERVO_MANUAL_STEP_DEG` | 5 | Size of one manual step (◄ / ► on the Radar page, Manual mode) |
+| `SERVO_DEG_PER_S_RIGHT` / `_LEFT` | 21 / 21 | Measured turret speed per direction; a step is a timed pulse (no position sensor) |
+| `SERVO_MANUAL_MAX_STEPS` | 5 | Taps made while a step is running accumulate up to this many steps |
+| `SERVO_MANUAL_RAMP_US_PER_S` | 3000 | Fast ramp used for manual steps (the tracking ramp would distort short pulses) |
+| `DEBUG_RADAR_TRACE` | 0 | 1 = print every radar frame with targets plus servo state (for catching ghosts) |
+| `DEBUG_PERF_LOG` | 0 | 1 = print loop timing, stack and heap every 5 s |
 | `SERVO_MAX_DEV_POS` | 110 µs | Speed cap, slow direction |
 | `SERVO_MAX_DEV_NEG` | 30 µs | Speed cap, fast direction (tune to match physical speeds) |
-| `SERVO_SEARCH_DEV_US` | 35 µs | Search sweep speed |
-| `SERVO_SEARCH_SWEEP_MS` | 800 | Time per sweep direction (≈ 20° arc) |
-| `SERVO_SEARCH_TIMEOUT_MS` | 2000 | Stop searching after 2 s with no reacquisition |
 
 ### Web
 
@@ -415,3 +446,23 @@ GNU Affero General Public License v3.0, see [`LICENSE`](LICENSE).
 ---
 
 *Keywords: ESP32, mmWave radar, LD2450, WiFi CSI, channel state information, presence detection, through-wall sensing, sensor fusion, servo turret, FreeRTOS, PlatformIO, embedded, C++.*
+
+## Manual control & calibration
+
+On the **Radar** page choose **Auto** (default) or **Manual**. In Manual mode the radar is ignored and
+**◄ / ►** (or the arrow keys) turn the turret by one step of `SERVO_MANUAL_STEP_DEG` and stop by themselves;
+the tracking-mode buttons are greyed out. Switching back to Auto cancels any step in progress.
+
+The turret is a continuous-rotation servo **without a position sensor**, so a step is a timed pulse
+(`time = angle / angular speed`) and the angle is only as accurate as `SERVO_DEG_PER_S_*`.
+To calibrate: switch to Manual, tap ► ten times in a row (or until the cap), measure the real rotation
+(e.g. against a protractor), and set `SERVO_DEG_PER_S_RIGHT = 21 × (expected angle / measured angle)`; repeat for ◄.
+
+## Several targets
+
+The LD2450 reports **at most 3 targets**; with more people it decides which 3 it shows. In `Threat`/`Nearest`
+mode the turret locks on one target and only changes if that target disappears (after a short grace period)
+or another one scores `SERVO_LOCK_BONUS`× higher, so two similar people no longer make it hunt back and
+forth. `Average` mode points at the centre of mass of everybody visible (it may point at nobody if people
+stand on opposite sides). A person the turret can follow always ends up centred; an echo that rides with the
+turret never does, so the runaway guard learns *that* as a ghost and masks it.
