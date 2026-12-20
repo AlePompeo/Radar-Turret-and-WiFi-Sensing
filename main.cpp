@@ -35,6 +35,14 @@ static TaskHandle_t hIO = nullptr, hWeb = nullptr;
 
 #if DEBUG_PERF_LOG
 static volatile uint32_t gMaxLoopUs = 0, gMaxGapUs = 0;
+// Per-section worst case (µs), split by loops that parsed a radar frame vs idle loops,
+// plus a histogram of loop time to separate "rare spike" from "typical cost".
+static volatile uint32_t gMaxRadar = 0, gMaxServo = 0, gMaxMutex = 0, gMaxHud = 0;
+static volatile uint32_t gMaxFrameLoop = 0, gMaxIdleLoop = 0;
+static volatile uint32_t gLoops = 0, gFrameLoops = 0;
+static volatile uint64_t gSumUs = 0;
+static volatile uint32_t gHist[5] = {0};   // <50, <100, <250, <500, >=500 µs
+static inline void perfMax(volatile uint32_t& m, uint32_t v) { if (v > m) m = v; }
 #endif
 
 // Core 1, priority 8 — radar poll + servo + HUD + buzzer. Nothing here may block:
@@ -56,7 +64,13 @@ static void taskIO(void*) {
 #endif
         // Radar read + servo update first — no blocking code in between
         bool radarChanged = radar.update();   // new frame, or watchdog cleared stale targets
+#if DEBUG_PERF_LOG
+        uint32_t t1 = micros();
+#endif
         servoTracker.update(radar);
+#if DEBUG_PERF_LOG
+        uint32_t t2 = micros();
+#endif
 
         float      nearest = radar.nearestDistance();
         AlertLevel alert   = computeAlert(nearest, wifiPresent);
@@ -76,6 +90,9 @@ static void taskIO(void*) {
         head                 = gSnap.head;          // written by taskImu
         wifiPresent          = gSnap.humanPresent;  // written by taskSense
         xSemaphoreGive(gMutex);
+#if DEBUG_PERF_LOG
+        uint32_t t3 = micros();
+#endif
 
         // Wake the web task right away instead of waiting for its timer.
         if (radarChanged && hWeb) xTaskNotifyGive(hWeb);
@@ -87,8 +104,14 @@ static void taskIO(void*) {
         }
 
 #if DEBUG_PERF_LOG
-        uint32_t dt = micros() - t0;
-        if (dt > gMaxLoopUs) gMaxLoopUs = dt;
+        uint32_t t4 = micros();
+        uint32_t dt = t4 - t0;
+        perfMax(gMaxLoopUs, dt);
+        perfMax(gMaxRadar, t1 - t0);  perfMax(gMaxServo, t2 - t1);
+        perfMax(gMaxMutex, t3 - t2);  perfMax(gMaxHud,   t4 - t3);
+        if (radarChanged) { gFrameLoops++; perfMax(gMaxFrameLoop, dt); } else perfMax(gMaxIdleLoop, dt);
+        gLoops++; gSumUs += dt;
+        gHist[dt < 50 ? 0 : dt < 100 ? 1 : dt < 250 ? 2 : dt < 500 ? 3 : 4]++;
 #endif
         vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(IO_LOOP_MS));
     }
@@ -152,13 +175,20 @@ static void taskWeb(void*) {
 #if DEBUG_PERF_LOG
         if (millis() - lastLog > 5000) {
             lastLog = millis();
-            Serial.printf("[PERF] IO loop max=%uus  gap max=%uus (target %uus)  stack free IO=%uB web=%uB  heap=%u min=%u  radar: bytes=%u frames=%u online=%d\n",
-                          (unsigned)gMaxLoopUs, (unsigned)gMaxGapUs, IO_LOOP_MS * 1000u,
-                          (unsigned)uxTaskGetStackHighWaterMark(hIO),
-                          (unsigned)uxTaskGetStackHighWaterMark(nullptr),
+            uint32_t n = gLoops ? gLoops : 1;
+            Serial.printf("[PERF] loop avg=%uus max=%uus (frame-loops max=%u n=%u | idle-loops max=%u) gap max=%uus\n",
+                          (unsigned)(gSumUs / n), (unsigned)gMaxLoopUs, (unsigned)gMaxFrameLoop,
+                          (unsigned)gFrameLoops, (unsigned)gMaxIdleLoop, (unsigned)gMaxGapUs);
+            Serial.printf("[PERF] section max: radar=%u servo=%u mutex=%u hud=%u us | hist <50:%u <100:%u <250:%u <500:%u >=500:%u\n",
+                          (unsigned)gMaxRadar, (unsigned)gMaxServo, (unsigned)gMaxMutex, (unsigned)gMaxHud,
+                          (unsigned)gHist[0], (unsigned)gHist[1], (unsigned)gHist[2], (unsigned)gHist[3], (unsigned)gHist[4]);
+            Serial.printf("[PERF] stack free IO=%uB web=%uB heap=%u min=%u | radar bytes=%u frames=%u online=%d\n",
+                          (unsigned)uxTaskGetStackHighWaterMark(hIO), (unsigned)uxTaskGetStackHighWaterMark(nullptr),
                           ESP.getFreeHeap(), ESP.getMinFreeHeap(),
                           (unsigned)radar.rxBytes(), (unsigned)radar.frameSeq(), (int)radar.online());
-            gMaxLoopUs = 0; gMaxGapUs = 0;
+            gMaxLoopUs = gMaxGapUs = gMaxRadar = gMaxServo = gMaxMutex = gMaxHud = 0;
+            gMaxFrameLoop = gMaxIdleLoop = gLoops = gFrameLoops = 0; gSumUs = 0;
+            for (auto& h : gHist) h = 0;
         }
 #endif
     }

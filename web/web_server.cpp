@@ -12,6 +12,9 @@ static const char INDEX_HTML[] = R"rawhtml(
 <style>
 body{background:#111;color:#0f0;font-family:monospace;margin:0;padding:10px}
 h2{margin:0 0 10px}
+#conn{display:inline-block;width:10px;height:10px;border-radius:50%;background:#f00;margin-left:8px}
+#conn.on{background:#0f0}
+#rInfo{white-space:pre-line}
 nav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
 nav button{background:#222;color:#0f0;border:1px solid #0f0;padding:6px 12px;cursor:pointer;font-family:monospace;font-size:12px}
 nav button.active{background:#0f0;color:#000}
@@ -26,7 +29,7 @@ canvas{border:1px solid #333;display:block;margin:0 auto}
 </style>
 </head>
 <body>
-<h2>Radar Turret</h2>
+<h2>Radar Turret <span id="conn" title="WebSocket"></span></h2>
 <nav>
   <button class="active" onclick="show('radar',this)">Radar</button>
   <button onclick="show('presence',this)">Presence</button>
@@ -77,131 +80,131 @@ canvas{border:1px solid #333;display:block;margin:0 auto}
 </div>
 
 <script>
+const $ = id => document.getElementById(id);
 const wifiHist = new Array(60).fill(0);
-let _state = null, _dirty = false;
+let _raw = null, _dirty = false, _active = 'radar';
 
+// ── Connection (auto-reconnect + status dot) ───────────────────────────────
 let ws;
 function connect() {
   ws = new WebSocket('ws://' + location.hostname + '/ws');
-  ws.onmessage = function(e) {
-    try { _state = JSON.parse(e.data); _dirty = true; } catch(_) {}
-  };
-  ws.onclose = function() { setTimeout(connect, 1000); };  // auto-reconnect
+  ws.onopen    = () => { $('conn').className = 'on'; };
+  // Keep only the newest frame as a raw string: frames that arrive faster than the
+  // screen refreshes are dropped WITHOUT being JSON-parsed.
+  ws.onmessage = e => { _raw = e.data; _dirty = true; };
+  ws.onclose   = () => { $('conn').className = ''; setTimeout(connect, 1000); };
 }
 connect();
 
 (function raf() {
   requestAnimationFrame(raf);
-  if (!_dirty || !_state) return;
+  if (!_dirty) return;
   _dirty = false;
-  const pid = document.querySelector('.page.active')?.id;
-  if (pid === 'radar')    drawRadar(_state);
-  if (pid === 'presence') drawPresence(_state);
-  drawTelem(_state);
+  let d; try { d = JSON.parse(_raw); } catch (_) { return; }
+  wifiHist.push(d.wifi.score); wifiHist.shift();   // history keeps running on every page
+  if (_active === 'radar')    drawRadar(d);
+  if (_active === 'presence') drawPresence(d);
+  if (_active === 'telem')    drawTelem(d);
 })();
 
+// Write to the DOM only when the value actually changed.
+const _last = {};
+function setText(id, v) { if (_last[id] !== v) { _last[id] = v; $(id).textContent = v; } }
+function setCls(id, v)  { if (_last['c'+id] !== v) { _last['c'+id] = v; $(id).className = v; } }
+
 // ── Radar ──────────────────────────────────────────────────────────────────
-function drawRadar(d) {
-  const c = document.getElementById('rc');
-  const ctx = c.getContext('2d');
-  const cx = 150, cy = 275, scale = 150 / 3000;
-
-  ctx.fillStyle = '#111'; ctx.fillRect(0,0,300,280);
-
-  ctx.strokeStyle = '#222'; ctx.lineWidth = 1;
+const RCX = 150, RCY = 275, RSCALE = 150 / 3000;
+const radarCtx = $('rc').getContext('2d');
+// Static grid rendered once on an offscreen canvas; each frame just blits it.
+const radarBg = document.createElement('canvas'); radarBg.width = 300; radarBg.height = 280;
+(function () {
+  const c = radarBg.getContext('2d');
+  c.fillStyle = '#111'; c.fillRect(0, 0, 300, 280);
+  c.strokeStyle = '#222'; c.lineWidth = 1;
   [-60,-30,0,30,60].forEach(deg => {
     const r = deg * Math.PI / 180;
-    ctx.beginPath(); ctx.moveTo(cx, cy);
-    ctx.lineTo(cx + Math.sin(r)*275, cy - Math.cos(r)*275);
-    ctx.stroke();
+    c.beginPath(); c.moveTo(RCX, RCY);
+    c.lineTo(RCX + Math.sin(r)*275, RCY - Math.cos(r)*275); c.stroke();
   });
-
-  ctx.strokeStyle = '#333';
+  c.strokeStyle = '#333'; c.fillStyle = '#444'; c.font = '9px monospace';
   [[1000,'1m'],[2000,'2m'],[3000,'3m'],[4000,'4m']].forEach(([mm, lbl]) => {
-    const pr = mm * scale;
-    ctx.beginPath(); ctx.arc(cx, cy, pr, Math.PI, 0, true); ctx.stroke();
-    ctx.fillStyle = '#444'; ctx.font = '9px monospace';
-    ctx.fillText(lbl, cx + 4, cy - pr + 12);
+    const pr = mm * RSCALE;
+    c.beginPath(); c.arc(RCX, RCY, pr, Math.PI, 0, true); c.stroke();
+    c.fillText(lbl, RCX + 4, RCY - pr + 12);
   });
+})();
 
+function drawRadar(d) {
+  const ctx = radarCtx;
+  ctx.drawImage(radarBg, 0, 0);
+
+  ctx.font = '10px monospace';
   d.radar.targets.forEach(t => {
     if (!t.valid) return;
-    const px = cx + t.x * scale;
-    const py = cy - t.y * scale;
+    const px = RCX + t.x * RSCALE, py = RCY - t.y * RSCALE;
     if (px < 0 || px > 300 || py < 0 || py > 280) return;
     ctx.fillStyle = t.dist < 1000 ? '#f00' : t.dist < 3000 ? '#ff0' : '#0f0';
     ctx.beginPath(); ctx.arc(px, py, 7, 0, 2*Math.PI); ctx.fill();
-    ctx.fillStyle = '#aaa'; ctx.font = '10px monospace';
+    ctx.fillStyle = '#aaa';
     ctx.fillText(Math.round(t.dist/10)+'cm', px+9, py-3);
   });
 
   // Servo pointing line — colour by state: 0=IDLE(grey) 1=TRACKING(blue) 2=SEARCHING(orange)
-  const sa = d.servo.angle;
-  const sr = (sa - 90) * Math.PI / 180;
+  const sa = d.servo.angle, sr = (sa - 90) * Math.PI / 180;
   const sColor = d.servo.state === 1 ? '#08f' : d.servo.state === 2 ? '#f80' : '#555';
   ctx.strokeStyle = sColor; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(cx, cy);
-  ctx.lineTo(cx + Math.sin(sr)*260, cy - Math.cos(sr)*260);
-  ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(RCX, RCY);
+  ctx.lineTo(RCX + Math.sin(sr)*260, RCY - Math.cos(sr)*260); ctx.stroke();
   ctx.fillStyle = sColor; ctx.font = '9px monospace';
-  ctx.fillText('S', cx + Math.sin(sr)*268 - 4, cy - Math.cos(sr)*268 + 4);
+  ctx.fillText('S', RCX + Math.sin(sr)*268 - 4, RCY - Math.cos(sr)*268 + 4);
 
-  const stateLabel = ['IDLE','TRACK','SEARCH'][d.servo.state] || '?';
-  document.getElementById('servoAngle').textContent = sa.toFixed(1) + '° [' + stateLabel + ']';
-  const modes = ['btnThreat','btnNearest','btnAvg'];
-  modes.forEach((id,i) => document.getElementById(id).className = (i === d.servo.mode ? 'active' : ''));
+  setText('servoAngle', sa.toFixed(1) + '° [' + (['IDLE','TRACK','SEARCH'][d.servo.state] || '?') + ']');
+  ['btnThreat','btnNearest','btnAvg'].forEach((id,i) => setCls(id, i === d.servo.mode ? 'active' : ''));
 
+  // Text list rebuilt only when its content changed (textContent, not innerHTML).
   let info = d.radar.active + ' target(s) | nearest: ' +
-    (d.radar.nearest > 0 ? Math.round(d.radar.nearest/10)+'cm' : '--') + '<br>';
+    (d.radar.nearest > 0 ? Math.round(d.radar.nearest/10)+'cm' : '--');
   d.radar.targets.forEach((t,i) => {
     if (!t.valid) return;
-    const dir = t.speed < 0 ? '&#x25BC;' : t.speed > 0 ? '&#x25B2;' : '-';
-    info += 'T'+(i+1)+': '+Math.round(t.dist/10)+'cm | '+t.angle.toFixed(1)+'&deg; | '+dir+' '+Math.abs(t.speed)+'cm/s<br>';
+    const dir = t.speed < 0 ? '\u25BC' : t.speed > 0 ? '\u25B2' : '-';
+    info += '\nT'+(i+1)+': '+Math.round(t.dist/10)+'cm | '+t.angle.toFixed(1)+'\u00B0 | '+dir+' '+Math.abs(t.speed)+'cm/s';
   });
-  document.getElementById('rInfo').innerHTML = info;
+  setText('rInfo', info);
 }
 
 // ── Presence ───────────────────────────────────────────────────────────────
+const wCtx = $('wc').getContext('2d');
+function setBar(barId, valId, v) {
+  const pct = Math.round((v || 0) * 100);
+  const el = $(barId);
+  if (_last[barId] !== pct) { _last[barId] = pct; el.style.width = pct + '%'; }
+  setCls(barId, 'bar-fill' + (pct > 80 ? ' crit' : pct > 50 ? ' warn' : ''));
+  setText(valId, pct + '%');
+}
 function drawPresence(d) {
   const w = d.wifi;
-  wifiHist.push(w.score); wifiHist.shift();
-
-  document.getElementById('presenceCircle').className = w.present ? 'on' : '';
-  document.getElementById('pLabel').textContent = w.present ? 'PRESENCE DETECTED' : 'Clear';
-
-  function setBar(barId, valId, v) {
-    const pct = Math.round((v || 0) * 100);
-    const el  = document.getElementById(barId);
-    el.style.width  = pct + '%';
-    el.className    = 'bar-fill' + (pct > 80 ? ' crit' : pct > 50 ? ' warn' : '');
-    document.getElementById(valId).textContent = pct + '%';
-  }
-  setBar('csiBar',   'csiVal',   w.csi);
-  setBar('rssiBar',  'rssiVal',  w.rssi);
+  setCls('presenceCircle', w.present ? 'on' : '');
+  setText('pLabel', w.present ? 'PRESENCE DETECTED' : 'Clear');
+  setBar('csiBar', 'csiVal', w.csi);
+  setBar('rssiBar', 'rssiVal', w.rssi);
   setBar('fusedBar', 'fusedVal', w.score);
-  document.getElementById('rssiRef').textContent =
-    (w.rssi_ref != null && w.rssi_ref > -100) ? w.rssi_ref : '--';
+  setText('rssiRef', (w.rssi_ref != null && w.rssi_ref > -100) ? w.rssi_ref : '--');
 
-  const ctx = document.getElementById('wc').getContext('2d');
-  ctx.fillStyle = '#111'; ctx.fillRect(0,0,300,80);
-  ctx.strokeStyle = '#0f0'; ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  wifiHist.forEach((v,i) => {
-    const x = i*5, y = 80 - v*78;
-    i === 0 ? ctx.moveTo(x,y) : ctx.lineTo(x,y);
-  });
-  ctx.stroke();
+  wCtx.fillStyle = '#111'; wCtx.fillRect(0,0,300,80);
+  wCtx.strokeStyle = '#0f0'; wCtx.lineWidth = 1.5;
+  wCtx.beginPath();
+  wifiHist.forEach((v,i) => { const x = i*5, y = 80 - v*78; i === 0 ? wCtx.moveTo(x,y) : wCtx.lineTo(x,y); });
+  wCtx.stroke();
 }
 
-// ── Telemetry ──────────────────────────────────────────────────────────────
+// ── Telemetry (drawn only while its page is visible) ───────────────────────
 function drawTelem(d) {
-  document.getElementById('yaw').textContent    = d.imu.yaw.toFixed(1);
-  document.getElementById('pitch').textContent  = d.imu.pitch.toFixed(1);
-  document.getElementById('roll').textContent   = d.imu.roll.toFixed(1);
-  document.getElementById('alert').textContent  = d.alert;
-  document.getElementById('nearest').textContent= d.radar.nearest > 0
-    ? Math.round(d.radar.nearest) + ' mm' : '--';
-  document.getElementById('wPresent').textContent = d.wifi.present ? 'DETECTED' : 'Clear';
+  setText('yaw',   d.imu.yaw.toFixed(1));
+  setText('pitch', d.imu.pitch.toFixed(1));
+  setText('roll',  d.imu.roll.toFixed(1));
+  setText('alert', d.alert);
+  setText('nearest', d.radar.nearest > 0 ? Math.round(d.radar.nearest) + ' mm' : '--');
+  setText('wPresent', d.wifi.present ? 'DETECTED' : 'Clear');
 }
 
 // ── Servo mode ────────────────────────────────────────────────────────────
@@ -211,8 +214,9 @@ function setMode(m) { fetch('/servo?mode='+m); }
 function show(id, btn) {
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
-  document.getElementById(id).classList.add('active');
+  $(id).classList.add('active');
   btn.classList.add('active');
+  _active = id; _dirty = true;   // repaint the newly shown page immediately
 }
 </script>
 </body>
