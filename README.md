@@ -213,7 +213,7 @@ An SM-S430R continuous-rotation servo sweeps to keep the selected radar target c
 4. Apply **slew rate limiter**: output pulse width can change by at most `SERVO_SLEW_US_PER_CALL` (5 µs) per call → smooth acceleration, no sudden direction flips.
 5. Write `SERVO_STOP_US + SERVO_STOP_TRIM + currentDeviation` to the servo.
 
-When no target is visible for `SERVO_IDLE_MS` (20 ms), the servo decelerates to stop via the slew limiter. `SERVO_STOP_TRIM` is a runtime-adjustable ±µs offset to calibrate the true neutral of the specific servo unit.
+When a target disappears the servo keeps its last command for `SERVO_HOLD_MS` (bridges dropped radar frames), then decelerates to stop via the slew limiter. The azimuth is low-pass filtered once per radar frame (`SERVO_AZ_ALPHA`). `SERVO_STOP_TRIM` is a runtime-adjustable ±µs offset (set via `/servo/trim?us=N`, saved in NVS and restored at boot) to calibrate the true neutral of the specific servo unit.
 
 ---
 
@@ -227,7 +227,7 @@ A single-page application served from flash (no SD card). Connects via WebSocket
 - Range rings at 1 m, 2 m, 3 m, 4 m with labels
 - Azimuth guide lines at ±30° and ±60°
 - Coloured target dots (red/yellow/green by distance) with distance labels in cm
-- Servo pointing line colour-coded by state: grey (IDLE), blue (TRACKING), orange (SEARCHING)
+- Servo pointing line colour-coded by state: grey (IDLE), blue (TRACKING); orange (SEARCHING) is reserved and not implemented
 - Per-target readout: distance, angle, speed with approach/recede arrow
 - Servo tracking mode selector buttons
 
@@ -389,14 +389,13 @@ All parameters are in `config.h`. No recompilation required for trim and mode �
 | `SERVO_KP` | 4.0 | P-controller gain (µs per degree of azimuth error) |
 | `SERVO_DEADBAND_DEG` | 8.0 | Stop rotating within ±8° of centre |
 | `SERVO_REACTIVATE_DEG` | 14.0 | Resume rotating when error exceeds ±14° (hysteresis) |
-| `SERVO_IDLE_MS` | 20 | ms with no targets before stopping |
+| `SERVO_HOLD_MS` | 250 | ms the last command is held after the target disappears |
+| `SERVO_AZ_ALPHA` | 0.6 | Per-frame azimuth low-pass (1.0 = off) |
+| `RADAR_TIMEOUT_MS` | 500 | No radar frame for this long → targets invalidated |
 | `SERVO_INVERT` | true | Invert rotation direction |
 | `SERVO_SLEW_US_PER_CALL` | 5 | Max pulse width change per 10 ms call (smooth acceleration) |
 | `SERVO_MAX_DEV_POS` | 110 µs | Speed cap, slow direction |
 | `SERVO_MAX_DEV_NEG` | 30 µs | Speed cap, fast direction (tune to match physical speeds) |
-| `SERVO_SEARCH_DEV_US` | 35 µs | Search sweep speed |
-| `SERVO_SEARCH_SWEEP_MS` | 800 | Time per sweep direction (≈ 20° arc) |
-| `SERVO_SEARCH_TIMEOUT_MS` | 2000 | Stop searching after 2 s with no reacquisition |
 
 ### Web
 

@@ -10,6 +10,7 @@ public:
     void pushUpdate(const SensorSnapshot& snap);
 
 private:
+    static constexpr size_t JSON_BUF = 1024;   // worst case is ~520 bytes
     AsyncWebServer _server{80};
     AsyncWebSocket _ws{"/ws"};
     ServoTracker*  _servo = nullptr;

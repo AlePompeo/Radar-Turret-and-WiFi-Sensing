@@ -29,41 +29,61 @@ void CsiSensing::begin() {
     _calStart = millis();
 }
 
-void CsiSensing::update() {
+void CsiSensing::update(bool radarBusy) {
     uint32_t now = millis();
 
-    // Copy CSI window under spinlock — callback writes from Core 0 / WiFi driver task
+    // Copy CSI window under spinlock — callback writes from the WiFi driver task
     float   csiSnap[CSI_WIN];
     uint8_t csiCnt;
+    uint32_t lastCsi;
     portENTER_CRITICAL(&_csiMux);
     memcpy(csiSnap, _csiWin, sizeof(_csiWin));
-    csiCnt = _csiCount;
+    csiCnt  = _csiCount;
+    lastCsi = _lastCsiMs;
     portEXIT_CRITICAL(&_csiMux);
 
+    // CSI only arrives while stations transmit. With no traffic the window is
+    // frozen, so its variance (and the score) would be frozen too.
+    _csiFresh = csiCnt > 0 && (now - lastCsi) < CSI_STALE_MS;
+
+    // Learn only while the room is known quiet: radar sees nobody and we aren't alarming.
+    const bool quiet = !radarBusy && _score < 0.5f;
+
     // CSI calibration: first 5 s must be still
-    if (!_csiCalib && now - _calStart > 5000 && csiCnt >= CSI_WIN) {
+    if (!_csiCalib && now - _calStart > 5000 && csiCnt >= CSI_WIN && _csiFresh) {
         _csiBaseline = variance(csiSnap, csiCnt);
         _csiCalib    = true;
     }
     if (_csiCalib) {
-        float v  = variance(csiSnap, csiCnt);
-        float th = _csiBaseline * CSI_THRESH + 0.01f;
-        _csiScore = min(v / th, 1.0f);
+        if (_csiFresh) {
+            float v = variance(csiSnap, csiCnt);
+            if (quiet) _csiBaseline += BASE_ALPHA * (v - _csiBaseline);
+            float th = _csiBaseline * CSI_THRESH + 0.01f;
+            _csiScore = min(v / th, 1.0f);
+        } else {
+            _csiScore = 0.0f;   // unknown, not "last known"
+        }
     }
 
     // RSSI sampling from connected stations
     if (now - _lastRssiMs >= RSSI_PERIOD) {
-        sampleRssi();
+        if (sampleRssi()) _lastStaMs = now;
         _lastRssiMs = now;
     }
-    if (!_rssiCalib && _csiCalib && _rssiCount >= RSSI_WIN) {
+    const bool rssiFresh = _rssiCount > 0 && (now - _lastStaMs) < 3000;
+    if (!_rssiCalib && _csiCalib && _rssiCount >= RSSI_WIN && rssiFresh) {
         _rssiBaseline = variance(_rssiWin, _rssiCount);
         _rssiCalib    = true;
     }
     if (_rssiCalib) {
-        float v  = variance(_rssiWin, _rssiCount);
-        float th = _rssiBaseline * 3.0f + 0.5f;
-        _rssiScore = min(v / th, 1.0f);
+        if (rssiFresh) {
+            float v = variance(_rssiWin, _rssiCount);
+            if (quiet) _rssiBaseline += BASE_ALPHA * (v - _rssiBaseline);
+            float th = _rssiBaseline * 3.0f + 0.5f;
+            _rssiScore = min(v / th, 1.0f);
+        } else {
+            _rssiScore = 0.0f;
+        }
     }
 
     float csi = _csiCalib  ? _csiScore  : 0.0f;
@@ -72,8 +92,7 @@ void CsiSensing::update() {
     _present = _score > 0.5f;
 }
 
-// Called from WiFi driver task (Core 0) — must be fast, no heap alloc, no heavy math.
-// Uses portENTER_CRITICAL_ISR (spinlock only, no interrupt disable) — safe from task context.
+// Called from the WiFi driver task — must be fast, no heap alloc, no heavy math.
 void CsiSensing::_onCsi(wifi_csi_info_t* info) {
     int n = info->len / 2;
     if (n == 0) return;
@@ -84,21 +103,23 @@ void CsiSensing::_onCsi(wifi_csi_info_t* info) {
         float im = buf[2*i];
         sum += re*re + im*im;
     }
-    float sample = sum / n;
-    portENTER_CRITICAL_ISR(&_csiMux);
+    float sample = sum / n;   // mean subcarrier POWER (re² + im²)
+    portENTER_CRITICAL(&_csiMux);
     _csiWin[_csiIdx] = sample;
     _csiIdx = (_csiIdx + 1) % CSI_WIN;
     if (_csiCount < CSI_WIN) _csiCount++;
-    portEXIT_CRITICAL_ISR(&_csiMux);
+    _lastCsiMs = millis();
+    portEXIT_CRITICAL(&_csiMux);
 }
 
-void CsiSensing::sampleRssi() {
+bool CsiSensing::sampleRssi() {
     wifi_sta_list_t sta{};
-    if (esp_wifi_ap_get_sta_list(&sta) != ESP_OK || sta.num == 0) return;
+    if (esp_wifi_ap_get_sta_list(&sta) != ESP_OK || sta.num == 0) return false;
     _lastRssi = sta.sta[0].rssi;
     _rssiWin[_rssiIdx] = (float)_lastRssi;
     _rssiIdx = (_rssiIdx + 1) % RSSI_WIN;
     if (_rssiCount < RSSI_WIN) _rssiCount++;
+    return true;
 }
 
 float CsiSensing::variance(const float* buf, uint8_t n) const {

@@ -19,19 +19,29 @@ class LD2450 {
 public:
     static constexpr uint8_t MAX_TARGETS = 3;
 
-    void begin(HardwareSerial& serial);
-    bool update();   // returns true when a new frame is parsed
+    // Returns true if the sensor acknowledged the configuration commands.
+    bool begin(HardwareSerial& serial);
+
+    // Drains the UART. Returns true when target data changed: a new frame was
+    // parsed, or the watchdog invalidated stale targets.
+    bool update();
 
     const RadarTarget& target(uint8_t i) const { return _targets[i]; }
-    uint8_t activeTargets() const;
-    float   nearestDistance() const;  // 0 if no valid targets
+    uint8_t  activeTargets() const;
+    float    nearestDistance() const;          // 0 if no valid targets
+    uint32_t frameSeq() const { return _frameSeq; }  // increments per parsed frame
+    bool     online() const   { return _hasFrame; }  // frames arriving within timeout
 
 private:
     HardwareSerial* _serial = nullptr;
     RadarTarget     _targets[MAX_TARGETS]{};
     uint8_t         _buf[30]{};
-    uint8_t         _bufIdx = 0;
+    uint8_t         _bufIdx      = 0;
+    uint32_t        _lastFrameMs = 0;
+    uint32_t        _frameSeq    = 0;
+    bool            _hasFrame    = false;
 
-    bool parseFrame();
-    void sendMultiTargetMode();
+    void parseFrame();
+    bool configure();
+    bool sendCmd(const uint8_t* frame, size_t len, uint8_t cmd);
 };

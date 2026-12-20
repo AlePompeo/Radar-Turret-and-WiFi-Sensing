@@ -8,8 +8,8 @@
 //   X:     bit15=0 → positive (right),   bit15=1 → negative (left)     [same as Speed]
 //   Y:     bit15=1 → positive (forward), bit15=0 → negative (behind)   [inverted]
 //   Speed: bit15=0 → positive (receding),bit15=1 → negative (approach)
-static constexpr uint8_t FRAME_LEN  = 30;
-static constexpr uint8_t HDR0 = 0xAA, HDR1 = 0xFF, HDR2 = 0x03, HDR3 = 0x00;
+static constexpr uint8_t FRAME_LEN = 30;
+static constexpr uint8_t HDR[4]    = {0xAA, 0xFF, 0x03, 0x00};
 static constexpr uint8_t TAL0 = 0x55, TAL1 = 0xCC;
 
 static int16_t decodeCoord(uint8_t lo, uint8_t hi) {
@@ -24,67 +24,124 @@ static int16_t decodeSpeed(uint8_t lo, uint8_t hi) {
     return                    (int16_t)(raw & 0x7FFF);
 }
 
-void LD2450::begin(HardwareSerial& serial) {
-    _serial = &serial;
-    _bufIdx = 0;
-    sendMultiTargetMode();
+bool LD2450::begin(HardwareSerial& serial) {
+    _serial      = &serial;
+    _bufIdx      = 0;
+    _hasFrame    = false;
+    _lastFrameMs = millis();
+    bool ok = false;
+    for (int attempt = 0; attempt < 2 && !ok; attempt++) {
+        ok = configure();
+        if (!ok) delay(100);
+    }
+    Serial.printf("[RADAR] config %s\n", ok ? "acknowledged" : "NOT acknowledged (running with sensor defaults)");
+    return ok;
 }
 
-void LD2450::sendMultiTargetMode() {
-    // LD2450 config frame format: [FD FC FB FA] [len_lo len_hi] [cmd_lo cmd_hi] [val...] [04 03 02 01]
-    static const uint8_t kEnterCfg[]    = {0xFD,0xFC,0xFB,0xFA, 0x04,0x00, 0xFF,0x00, 0x01,0x00, 0x04,0x03,0x02,0x01};
-    static const uint8_t kMultiTgt[]    = {0xFD,0xFC,0xFB,0xFA, 0x02,0x00, 0x90,0x00, 0x04,0x03,0x02,0x01};
-    // Disable zone filter (cmd 0x07, zone_type=0x00): detect full field of view
-    static const uint8_t kNoZoneFilter[]= {0xFD,0xFC,0xFB,0xFA, 0x1C,0x00, 0x07,0x00, 0x00,0x00,
+// Sends one config frame and waits for its ACK:
+//   FD FC FB FA | len(2) | cmd_lo 0x01 | status(2, 0 = OK) | ... | 04 03 02 01
+bool LD2450::sendCmd(const uint8_t* frame, size_t len, uint8_t cmd) {
+    static constexpr uint8_t H[4] = {0xFD, 0xFC, 0xFB, 0xFA};
+    while (_serial->available()) _serial->read();   // drop streaming data frames
+    _serial->write(frame, len);
+
+    uint8_t  ack[32];
+    size_t   idx = 0, need = 0;
+    uint32_t t0  = millis();
+    while (millis() - t0 < 200) {
+        if (!_serial->available()) { delay(1); continue; }
+        uint8_t b = _serial->read();
+        if (idx < 4) {                       // hunt for the ACK header
+            if (b == H[idx]) ack[idx++] = b;
+            else if (b == H[0]) { ack[0] = b; idx = 1; }
+            else idx = 0;
+            continue;
+        }
+        if (idx < sizeof(ack)) ack[idx++] = b;
+        if (idx == 6) {
+            need = 6u + (ack[4] | (ack[5] << 8)) + 4u;
+            if (need > sizeof(ack)) return false;
+        }
+        if (need && idx >= need) break;
+    }
+    return need && idx >= need && ack[6] == cmd && ack[7] == 0x01 && ack[8] == 0 && ack[9] == 0;
+}
+
+bool LD2450::configure() {
+    // Config frame: [FD FC FB FA] [len_lo len_hi] [cmd_lo cmd_hi] [value...] [04 03 02 01]
+    static const uint8_t kEnterCfg[]     = {0xFD,0xFC,0xFB,0xFA, 0x04,0x00, 0xFF,0x00, 0x01,0x00, 0x04,0x03,0x02,0x01};
+    static const uint8_t kMultiTgt[]     = {0xFD,0xFC,0xFB,0xFA, 0x02,0x00, 0x90,0x00, 0x04,0x03,0x02,0x01};
+    // Region filter OFF (type 0x0000 + 24 zero bytes of coordinates): full field of view.
+    // Per the LD2450 protocol the "set region" command word is 0xC2.
+    static const uint8_t kNoZoneFilter[] = {0xFD,0xFC,0xFB,0xFA, 0x1C,0x00, 0xC2,0x00, 0x00,0x00,
                                             0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
                                             0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
                                             0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
                                             0x04,0x03,0x02,0x01};
-    static const uint8_t kExitCfg[]     = {0xFD,0xFC,0xFB,0xFA, 0x02,0x00, 0xFE,0x00, 0x04,0x03,0x02,0x01};
+    static const uint8_t kExitCfg[]      = {0xFD,0xFC,0xFB,0xFA, 0x02,0x00, 0xFE,0x00, 0x04,0x03,0x02,0x01};
 
-    _serial->write(kEnterCfg,     sizeof(kEnterCfg));     delay(50);
-    _serial->write(kMultiTgt,     sizeof(kMultiTgt));     delay(50);
-    _serial->write(kNoZoneFilter, sizeof(kNoZoneFilter)); delay(50);
-    _serial->write(kExitCfg,      sizeof(kExitCfg));      delay(100);
-
-    while (_serial->available()) _serial->read();  // flush ACK bytes
+    if (!sendCmd(kEnterCfg, sizeof(kEnterCfg), 0xFF)) return false;
+    bool ok  = sendCmd(kMultiTgt,     sizeof(kMultiTgt),     0x90);
+    ok      &= sendCmd(kNoZoneFilter, sizeof(kNoZoneFilter), 0xC2);
+    sendCmd(kExitCfg, sizeof(kExitCfg), 0xFE);   // always try to leave config mode
+    delay(50);
+    while (_serial->available()) _serial->read();
+    _bufIdx = 0;
+    return ok;
 }
 
 bool LD2450::update() {
+    bool changed = false;
+
     while (_serial->available()) {
         uint8_t b = _serial->read();
 
-        if (_bufIdx < FRAME_LEN) {
-            _buf[_bufIdx++] = b;
+        if (_bufIdx < 4) {                   // header hunt: O(1) per byte, no memmove
+            if (b == HDR[_bufIdx]) _buf[_bufIdx++] = b;
+            else if (b == HDR[0])  { _buf[0] = b; _bufIdx = 1; }
+            else                   _bufIdx = 0;
+            continue;
         }
 
+        _buf[_bufIdx++] = b;
         if (_bufIdx == FRAME_LEN) {
-            bool valid = _buf[0] == HDR0 && _buf[1] == HDR1 &&
-                         _buf[2] == HDR2 && _buf[3] == HDR3 &&
-                         _buf[28] == TAL0 && _buf[29] == TAL1;
-            if (valid) {
-                _bufIdx = 0;
-                return parseFrame();
+            _bufIdx = 0;
+            if (_buf[28] == TAL0 && _buf[29] == TAL1) {
+                parseFrame();
+                _lastFrameMs = millis();
+                _hasFrame    = true;
+                _frameSeq++;
+                changed      = true;
             }
-            // slide window by 1 to re-sync
-            memmove(_buf, _buf + 1, FRAME_LEN - 1);
-            _bufIdx = FRAME_LEN - 1;
         }
     }
-    return false;
+
+    // Watchdog: stale targets would keep the buzzer and servo active forever.
+    if (_hasFrame && (millis() - _lastFrameMs) > RADAR_TIMEOUT_MS) {
+        memset(_targets, 0, sizeof(_targets));
+        _hasFrame = false;
+        changed   = true;
+        Serial.println("[RADAR] no frames — targets cleared");
+    }
+    return changed;
 }
 
-bool LD2450::parseFrame() {
+void LD2450::parseFrame() {
     // Computed once at first call — RADAR_AZIMUTH_OFFSET_DEG is a compile-time constant.
     static const float kCos = cosf(RADAR_AZIMUTH_OFFSET_DEG * 0.017453f);
     static const float kSin = sinf(RADAR_AZIMUTH_OFFSET_DEG * 0.017453f);
 
     for (uint8_t i = 0; i < MAX_TARGETS; i++) {
-        uint8_t  base = 4 + i * 8;
-        int16_t  x    = decodeSpeed(_buf[base],   _buf[base+1]);
-        int16_t  y    = decodeCoord(_buf[base+2], _buf[base+3]);
-        int16_t  spd  = decodeSpeed(_buf[base+4], _buf[base+5]);
-        uint16_t res  = (uint16_t)(_buf[base+6] | (_buf[base+7] << 8));
+        uint8_t base = 4 + i * 8;
+        int16_t x    = decodeSpeed(_buf[base],   _buf[base+1]);
+        int16_t y    = decodeCoord(_buf[base+2], _buf[base+3]);
+
+        if (x == 0 && y == 0) {              // empty slot: skip the trig work
+            _targets[i] = {};
+            continue;
+        }
+        int16_t  spd = decodeSpeed(_buf[base+4], _buf[base+5]);
+        uint16_t res = (uint16_t)(_buf[base+6] | (_buf[base+7] << 8));
 
         int16_t xc = (int16_t)(x * kCos - y * kSin);
         int16_t yc = (int16_t)(x * kSin + y * kCos);
@@ -92,11 +149,10 @@ bool LD2450::parseFrame() {
         // Compute dist and angle once here — all callers read the cached values.
         float dist  = sqrtf((float)xc*xc + (float)yc*yc);
         float angle = atan2f((float)xc, (float)yc) * 57.2958f;
-        bool  valid = (xc != 0 || yc != 0) && dist >= RADAR_MIN_DIST_MM;
+        bool  valid = dist >= RADAR_MIN_DIST_MM;
 
         _targets[i] = {xc, yc, spd, res, valid, dist, angle};
     }
-    return true;
 }
 
 uint8_t LD2450::activeTargets() const {

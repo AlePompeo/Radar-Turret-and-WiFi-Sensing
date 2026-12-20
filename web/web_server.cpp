@@ -1,5 +1,6 @@
 #include "web_server.h"
 #include <Arduino.h>
+#include <stdarg.h>
 
 static const char INDEX_HTML[] = R"rawhtml(
 <!DOCTYPE html>
@@ -7,7 +8,7 @@ static const char INDEX_HTML[] = R"rawhtml(
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Smart Glasses</title>
+<title>Radar Turret</title>
 <style>
 body{background:#111;color:#0f0;font-family:monospace;margin:0;padding:10px}
 h2{margin:0 0 10px}
@@ -25,7 +26,7 @@ canvas{border:1px solid #333;display:block;margin:0 auto}
 </style>
 </head>
 <body>
-<h2>Smart Glasses HUD</h2>
+<h2>Radar Turret</h2>
 <nav>
   <button class="active" onclick="show('radar',this)">Radar</button>
   <button onclick="show('presence',this)">Presence</button>
@@ -79,10 +80,15 @@ canvas{border:1px solid #333;display:block;margin:0 auto}
 const wifiHist = new Array(60).fill(0);
 let _state = null, _dirty = false;
 
-const ws = new WebSocket('ws://' + location.hostname + '/ws');
-ws.onmessage = function(e) {
-  try { _state = JSON.parse(e.data); _dirty = true; } catch(_) {}
-};
+let ws;
+function connect() {
+  ws = new WebSocket('ws://' + location.hostname + '/ws');
+  ws.onmessage = function(e) {
+    try { _state = JSON.parse(e.data); _dirty = true; } catch(_) {}
+  };
+  ws.onclose = function() { setTimeout(connect, 1000); };  // auto-reconnect
+}
+connect();
 
 (function raf() {
   requestAnimationFrame(raf);
@@ -228,7 +234,12 @@ void WebApp::begin() {
     _server.addHandler(&_ws);
 
     _server.on("/", HTTP_GET, [](AsyncWebServerRequest* req) {
-        req->send(200, "text/html; charset=utf-8", INDEX_HTML);
+        // Progmem-style response: streams straight from flash, no heap copy of the page.
+        AsyncWebServerResponse* r = req->beginResponse(
+            200, "text/html; charset=utf-8",
+            reinterpret_cast<const uint8_t*>(INDEX_HTML), sizeof(INDEX_HTML) - 1);
+        r->addHeader("Cache-Control", "max-age=3600");
+        req->send(r);
     });
 
     // /servo?mode=0|1|2  — change servo tracking mode
@@ -255,13 +266,16 @@ void WebApp::begin() {
 
     // /servo/sweep — hardware test: moves 0→90→180→90, check Serial for output
     _server.on("/servo/sweep", HTTP_GET, [this](AsyncWebServerRequest* req) {
-        req->send(200, "text/plain", "sweep started, check Serial monitor");
-        if (_servo) {
-            // Run sweep on a temporary task so we don't block the web handler
+        if (_servo && !_servo->sweeping()) {
+            req->send(200, "text/plain", "sweep started, check Serial monitor");
+            // Run sweep on a temporary task so we don't block the web handler.
+            // While it runs, ServoTracker::update() leaves the servo output alone.
             xTaskCreate([](void* arg) {
                 static_cast<ServoTracker*>(arg)->sweep();
                 vTaskDelete(nullptr);
-            }, "svSweep", 2048, _servo, 5, nullptr);
+            }, "svSweep", 3072, _servo, 5, nullptr);
+        } else {
+            req->send(409, "text/plain", "sweep already running");
         }
     });
 
@@ -271,32 +285,57 @@ void WebApp::begin() {
 void WebApp::pushUpdate(const SensorSnapshot& snap) {
     _ws.cleanupClients();
     if (_ws.count() == 0) return;
-    char buf[600];
+    // Skip this frame if a slow client still has queued messages: dropping a
+    // 150 ms update is harmless, an unbounded queue eats heap.
+    if (!_ws.availableForWriteAll()) return;
+
+    char buf[JSON_BUF];
     int n = buildJson(snap, buf, sizeof(buf));
-    _ws.textAll(buf, (size_t)n);
+    if (n > 0) _ws.textAll(buf, (size_t)n);
 }
 
+// Bounded writer: snprintf() returns the length it WOULD have written, so
+// accumulating that value blindly can overrun the buffer. This tracks overflow.
+namespace {
+struct JsonOut {
+    char*  buf;
+    size_t size;
+    size_t len = 0;
+    bool   ok  = true;
+    JsonOut(char* b, size_t n) : buf(b), size(n) {}
+    __attribute__((format(printf, 2, 3)))
+    void put(const char* fmt, ...) {
+        if (!ok) return;
+        va_list ap;
+        va_start(ap, fmt);
+        int w = vsnprintf(buf + len, size - len, fmt, ap);
+        va_end(ap);
+        if (w < 0 || (size_t)w >= size - len) { ok = false; return; }
+        len += (size_t)w;
+    }
+};
+}
+
+// Returns the JSON length, or -1 if it did not fit.
 int WebApp::buildJson(const SensorSnapshot& snap, char* buf, size_t size) const {
-    int n = snprintf(buf, size, "{\"radar\":{\"targets\":[");
+    JsonOut j(buf, size);
+    j.put("{\"radar\":{\"targets\":[");
     for (uint8_t i = 0; i < LD2450::MAX_TARGETS; i++) {
         const RadarTarget& t = snap.targets[i];
-        if (i) buf[n++] = ',';
-        n += snprintf(buf+n, size-n,
-            "{\"x\":%d,\"y\":%d,\"speed\":%d,\"dist\":%d,\"angle\":%.1f,\"valid\":%s}",
-            t.x_mm, t.y_mm, t.speed_cms, (int)t.cachedDist,
-            t.cachedAngle, t.valid ? "true" : "false");
+        j.put("%s{\"x\":%d,\"y\":%d,\"speed\":%d,\"dist\":%d,\"angle\":%.1f,\"valid\":%s}",
+              i ? "," : "", t.x_mm, t.y_mm, t.speed_cms, (int)t.cachedDist,
+              t.cachedAngle, t.valid ? "true" : "false");
     }
-    n += snprintf(buf+n, size-n,
-        "],\"active\":%u,\"nearest\":%d}"
-        ",\"imu\":{\"yaw\":%.1f,\"pitch\":%.1f,\"roll\":%.1f}"
-        ",\"wifi\":{\"present\":%s,\"score\":%.2f,\"csi\":%.2f,\"rssi\":%.2f,\"rssi_ref\":%d}"
-        ",\"servo\":{\"angle\":%.1f,\"mode\":%u,\"state\":%u}"
-        ",\"alert\":\"%s\"}",
-        snap.activeTargets, (int)snap.nearestMm,
-        snap.head.yaw, snap.head.pitch, snap.head.roll,
-        snap.humanPresent ? "true" : "false",
-        snap.presenceScore, snap.csiScore, snap.rssiScore, (int)snap.lastRssi,
-        snap.servoAngleDeg, (unsigned)snap.servoMode, (unsigned)snap.servoState,
-        alertLabel(snap.alert));
-    return n;
+    j.put("],\"active\":%u,\"nearest\":%d}"
+          ",\"imu\":{\"yaw\":%.1f,\"pitch\":%.1f,\"roll\":%.1f}"
+          ",\"wifi\":{\"present\":%s,\"score\":%.2f,\"csi\":%.2f,\"rssi\":%.2f,\"rssi_ref\":%d}"
+          ",\"servo\":{\"angle\":%.1f,\"mode\":%u,\"state\":%u}"
+          ",\"alert\":\"%s\"}",
+          (unsigned)snap.activeTargets, (int)snap.nearestMm,
+          snap.head.yaw, snap.head.pitch, snap.head.roll,
+          snap.humanPresent ? "true" : "false",
+          snap.presenceScore, snap.csiScore, snap.rssiScore, (int)snap.lastRssi,
+          snap.servoAngleDeg, (unsigned)snap.servoMode, (unsigned)snap.servoState,
+          alertLabel(snap.alert));
+    return j.ok ? (int)j.len : -1;
 }
