@@ -248,7 +248,7 @@ float ServoTracker::selectAzimuth(const LD2450& radar) {
         uint8_t n = 0;
         for (uint8_t i = 0; i < LD2450::MAX_TARGETS; i++) {
             const RadarTarget& t = radar.target(i);
-            if (!t.valid || t.distance_mm() < SERVO_MIN_TRACK_DIST_MM) continue;
+            if (!t.valid || t.distance_mm() < SERVO_MIN_TRACK_DIST_MM || t.distance_mm() > SERVO_MAX_TRACK_DIST_MM) continue;
             sumX += t.x_mm; sumY += t.y_mm; n++;
         }
         if (n == 0) return NAN;
@@ -263,7 +263,7 @@ float ServoTracker::selectAzimuth(const LD2450& radar) {
     bool   bestIsLock = false, lockPresent = false;
     for (uint8_t i = 0; i < LD2450::MAX_TARGETS; i++) {
         const RadarTarget& t = radar.target(i);
-        if (!t.valid || t.distance_mm() < SERVO_MIN_TRACK_DIST_MM) continue;
+        if (!t.valid || t.distance_mm() < SERVO_MIN_TRACK_DIST_MM || t.distance_mm() > SERVO_MAX_TRACK_DIST_MM) continue;
         float score = (_mode == ServoTrackMode::NEAREST) ? 1.0e6f / (t.distance_mm() + 1.0f)
                                                          : threatScore(t);
         bool isLock = _hasLock && fabsf(t.angle_deg() - _lockAz)     <= SERVO_LOCK_AZ_DEG &&

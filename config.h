@@ -109,6 +109,9 @@
 // Near-field echoes: a body right behind or beside the radar is reported as a CLOSE target in
 // front (the antenna is not blind to the rear). The servo ignores targets closer than this;
 // buzzer, LEDs and dashboard still show them.
+// Far limit for TRACKING only (the dashboard still shows everything). Measured: the room produces
+// static multipath echoes at 3.2-4.3 m that the turret would chase one after another.
+#define SERVO_MAX_TRACK_DIST_MM  3000
 #define SERVO_MIN_TRACK_DIST_MM 1200
 
 // Manual control (dashboard arrows): one tap = one small step, then the turret stops by itself.
